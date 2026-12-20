@@ -9,12 +9,28 @@ import {
 } from "./chatState";
 import type { ChatEvent } from "./types";
 
+// Keep-alive: App hides the inactive view with display:none instead of
+// unmounting, so this component stays mounted across tab switches. `visible`
+// lets the scroll effect re-pin when the tab is shown again.
+let { visible = true } = $props();
+
 let messages = $state<ChatState>(initialState());
 let draft = $state("");
 // Not rendered — only the event filter reads it, so a plain binding suffices.
 let currentTurn: number | null = null;
+let messagesEl: HTMLElement | undefined;
 let unlisten: (() => void) | undefined;
 let destroyed = false;
+
+// Pin the view to the newest content. While hidden the container has no
+// layout (scrollHeight 0), so the write is skipped; on tab switch this
+// re-runs and shows mid-stream progress. Always-to-bottom for v1 —
+// remembering a scrolled-up position is an M4 concern.
+$effect(() => {
+  if (!visible) return;
+  const el = messagesEl;
+  if (el && messages.length > 0) el.scrollTop = el.scrollHeight;
+});
 
 function handleEvent(event: ChatEvent) {
   messages = applyChatEvent(messages, event, currentTurn);
@@ -79,7 +95,7 @@ function onKeydown(e: KeyboardEvent) {
     <div class="error" role="alert">{messages.error}</div>
   {/if}
 
-  <section class="messages">
+  <section class="messages" bind:this={messagesEl}>
     {#each messages as msg}
       <div class="bubble {msg.role}"><pre>{msg.text}</pre></div>
     {/each}

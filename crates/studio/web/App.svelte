@@ -7,12 +7,14 @@ let tab = $state<"server" | "chat">("server");
 
 <nav class="tabs">
   <button
+    aria-pressed={tab === "server"}
     class={tab === "server" ? "active" : ""}
     onclick={() => (tab = "server")}
   >
     Server
   </button>
   <button
+    aria-pressed={tab === "chat"}
     class={tab === "chat" ? "active" : ""}
     onclick={() => (tab = "chat")}
   >
@@ -20,11 +22,16 @@ let tab = $state<"server" | "chat">("server");
   </button>
 </nav>
 
-{#if tab === "server"}
+<!-- Keep-alive: both views stay mounted and the inactive one is hidden with
+     display:none (non-interactive, out of the a11y tree). ChatView keeps
+     receiving stream events while hidden, so the conversation survives tab
+     switches and a mid-stream turn keeps appending. -->
+<div class={tab === "server" ? "" : "hidden"}>
   <ServerView />
-{:else}
-  <ChatView />
-{/if}
+</div>
+<div class={tab === "chat" ? "" : "hidden"}>
+  <ChatView visible={tab === "chat"} />
+</div>
 
 <style>
   .tabs {
@@ -46,5 +53,9 @@ let tab = $state<"server" | "chat">("server");
   .tabs button.active {
     border-color: #57606a;
     font-weight: 600;
+  }
+
+  .hidden {
+    display: none;
   }
 </style>

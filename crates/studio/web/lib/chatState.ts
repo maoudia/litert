@@ -47,6 +47,8 @@ export function applyChatEvent(
     }
     busy = true;
   } else if (event.kind === "error") {
+    // Partial text stays in `messages` on purpose: the cut-off reply
+    // enters the next send's history for continuity (M4 decision point).
     error = event.message;
   }
   const next = messages as ChatState;
