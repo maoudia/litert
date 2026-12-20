@@ -69,7 +69,8 @@ Cargo workspace:
   OpenAI-compatible client, and the process supervisor. No CLI/GUI deps.
 - `crates/cli` — `lmkit`: the clap command-line tool, a thin shell over
   the core.
-- `crates/studio` — `lmkit-studio`: the Tauri desktop app (M2: Server view).
+- `crates/studio` — `lmkit-studio`: the Tauri desktop app (M2: Server view,
+  M3: Chat view).
 
 Both binaries share one core; the CLI and the studio drive the same server
 and the same `~/.lmkit` state.

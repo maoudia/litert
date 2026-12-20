@@ -18,6 +18,10 @@ let messages = $state<ChatState>(initialState());
 let draft = $state("");
 // Not rendered — only the event filter reads it, so a plain binding suffices.
 let currentTurn: number | null = null;
+// Double-fire guard for send(): set synchronously before awaiting chatSend so
+// a second Enter or click within one IPC round-trip cannot spawn a second
+// turn. Not rendered, like currentTurn above.
+let sending = false;
 let messagesEl: HTMLElement | undefined;
 let unlisten: (() => void) | undefined;
 let destroyed = false;
@@ -59,7 +63,8 @@ onDestroy(() => {
 
 async function send() {
   const prompt = draft.trim();
-  if (prompt === "" || messages.busy) return;
+  if (prompt === "" || messages.busy || sending) return;
+  sending = true;
   const history = messages
     .filter((m) => m.text !== "")
     .map((m) => ({ role: m.role, content: m.text }));
@@ -68,15 +73,19 @@ async function send() {
     turn = await chatSend({ prompt, history });
   } catch (e) {
     // The turn never started (e.g. the server is down): banner only — no
-    // user message is orphaned and the busy state never flips.
+    // user message is orphaned and the busy state never flips. The draft
+    // stays, so a retry is one keystroke away.
+    sending = false;
     withTurn([...messages], messages.busy, String(e));
     return;
   }
   // Only after the turn actually started: show the user message and open
-  // the turn, so a rejected send leaves nothing behind.
+  // the turn, so a rejected send leaves nothing behind. busy takes the
+  // guard over from here until the done/error events.
   withTurn([...messages, { role: "user", text: prompt }], true, null);
   currentTurn = turn;
   draft = "";
+  sending = false;
 }
 
 function onKeydown(e: KeyboardEvent) {
