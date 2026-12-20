@@ -1,0 +1,20 @@
+[package]
+name = "lmkit-studio"
+version = "0.2.0"
+edition = "2024"
+description = "Desktop studio for the LiteRT-LM server: server control, chat, models, settings"
+license = "MIT"
+repository = "https://github.com/maoudia/litertlm-tools"
+
+[lib]
+name = "lmkit_studio"
+path = "src/lib.rs"
+
+[dependencies]
+lmkit-core = { path = "../core", version = "0.2.0" }
+tauri = { workspace = true }
+tauri-plugin-single-instance = { workspace = true }
+serde = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
