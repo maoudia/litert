@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use common::{
-    FailingReader, FailingWriter, MockRequest, MockResponse, MockServer, echo_args, fake_echo,
-    fake_fail, out_str, run,
+    FailingReader, FailingWriter, MockRequest, MockResponse, MockServer, SharedBuf, echo_args,
+    fake_echo, fake_fail, out_str, run,
 };
 use litert_cli::cli::ctx_from_env;
 
@@ -794,18 +794,22 @@ fn status_with_unwritable_out_fails() {
 
 // ------------------------------------------------- model / serve passthrough
 
-fn echo_run(test_name: &str, dir: &Path, args: &[&str]) -> (std::process::ExitCode, PathBuf) {
+fn echo_run(
+    test_name: &str,
+    dir: &Path,
+    args: &[&str],
+) -> (std::process::ExitCode, PathBuf, SharedBuf) {
     let exe = fake_echo(test_name, dir);
-    let (mut ctx, _out, _err) = common::ctx(dir);
+    let (mut ctx, _out, err) = common::ctx(dir);
     ctx.bin = Some(exe.to_string_lossy().into_owned());
     let code = run(&mut ctx, args);
-    (code, exe)
+    (code, exe, err)
 }
 
 #[test]
 fn model_list_passes_through() {
     let dir = tempfile::tempdir().unwrap();
-    let (code, exe) = echo_run("list", dir.path(), &["litert-cli", "model", "list"]);
+    let (code, exe, _err) = echo_run("list", dir.path(), &["litert-cli", "model", "list"]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert_eq!(echo_args(&exe), "list");
 }
@@ -813,16 +817,21 @@ fn model_list_passes_through() {
 #[test]
 fn model_import_minimal_and_full() {
     let dir = tempfile::tempdir().unwrap();
-    let (code, exe) = echo_run(
+    let (code, exe, err) = echo_run(
         "import-min",
         dir.path(),
         &["litert-cli", "model", "import", "gemma.litertlm"],
     );
-    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert_eq!(
+        code,
+        std::process::ExitCode::SUCCESS,
+        "stderr: {}",
+        out_str(&err)
+    );
     assert_eq!(echo_args(&exe), "import\ngemma.litertlm");
 
     let dir2 = tempfile::tempdir().unwrap();
-    let (code, exe) = echo_run(
+    let (code, exe, err) = echo_run(
         "import-full",
         dir2.path(),
         &[
@@ -837,7 +846,12 @@ fn model_import_minimal_and_full() {
             "tok",
         ],
     );
-    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert_eq!(
+        code,
+        std::process::ExitCode::SUCCESS,
+        "stderr: {}",
+        out_str(&err)
+    );
     let args = echo_args(&exe);
     assert!(args.contains("import\n"), "{args}");
     assert!(
@@ -851,21 +865,31 @@ fn model_import_minimal_and_full() {
 #[test]
 fn model_delete_and_rename_pass_through() {
     let dir = tempfile::tempdir().unwrap();
-    let (code, exe) = echo_run(
+    let (code, exe, err) = echo_run(
         "delete",
         dir.path(),
         &["litert-cli", "model", "delete", "old-id"],
     );
-    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert_eq!(
+        code,
+        std::process::ExitCode::SUCCESS,
+        "stderr: {}",
+        out_str(&err)
+    );
     assert_eq!(echo_args(&exe), "delete\nold-id");
 
     let dir2 = tempfile::tempdir().unwrap();
-    let (code, exe) = echo_run(
+    let (code, exe, err) = echo_run(
         "rename",
         dir2.path(),
         &["litert-cli", "model", "rename", "a", "b"],
     );
-    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert_eq!(
+        code,
+        std::process::ExitCode::SUCCESS,
+        "stderr: {}",
+        out_str(&err)
+    );
     assert_eq!(echo_args(&exe), "rename\na\nb");
 }
 
@@ -888,7 +912,7 @@ fn model_reports_failure_and_missing_binary() {
 #[test]
 fn serve_runs_in_the_foreground_with_config() {
     let dir = tempfile::tempdir().unwrap();
-    let (code, exe) = echo_run(
+    let (code, exe, _err) = echo_run(
         "serve",
         dir.path(),
         &[
