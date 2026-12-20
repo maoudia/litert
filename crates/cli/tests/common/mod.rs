@@ -166,13 +166,22 @@ fn write_response(stream: &mut TcpStream, resp: &MockResponse) -> std::io::Resul
 
 // ------------------------------------------------------------- fake litert-lm
 
+/// Fake binary file name. On Windows, CreateProcess resolves extension-less
+/// names by appending `.exe`, so name the artifact with its real extension.
+fn fake_name(base: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("{base}.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        base.to_string()
+    }
+}
+
 fn compile_fake(cfg_flag: &str, base_name: &str) -> PathBuf {
     // Unique per test process: test files run as parallel processes.
-    let mut out = std::env::temp_dir().join(format!("{base_name}_{}", std::process::id()));
-    // Windows CreateProcess resolves extension-less names by appending .exe;
-    // name the artifact explicitly so the returned path is the real file.
-    #[cfg(windows)]
-    out.set_extension("exe");
+    let out = std::env::temp_dir().join(fake_name(&format!("{base_name}_{}", std::process::id())));
     let source =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/fake_litert_lm.rs");
     let status = std::process::Command::new("rustc")
@@ -207,9 +216,7 @@ fake_variant!(fake_echo_base, "fake_echo", "fake_litert_lm_echo");
 /// Per-test copy of the echo fake with a unique name, so concurrent tests
 /// never share its args file (`<exe_stem>.args` next to the binary).
 pub fn fake_echo(test_name: &str, dir: &Path) -> PathBuf {
-    let mut dest = dir.join(format!("litert_fake_echo_{test_name}"));
-    #[cfg(windows)]
-    dest.set_extension("exe");
+    let dest = dir.join(fake_name(&format!("litert_fake_echo_{test_name}")));
     std::fs::copy(fake_echo_base(), &dest).expect("copy fake echo binary");
     dest
 }
