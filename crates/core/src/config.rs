@@ -1,6 +1,6 @@
 //! Optional `config.toml` in the state directory, holding defaults for host,
-//! port, model, system prompt, backend, and max tokens. CLI flags win over
-//! these; `$LITERT_LM_MODEL` wins over `model` here.
+//! port, model, system prompt, backend, max tokens, and the binary path. CLI
+//! flags win over these; `$LITERT_LM_MODEL` wins over `model` here.
 
 use std::path::{Path, PathBuf};
 
@@ -15,6 +15,7 @@ pub struct FileConfig {
     pub system: Option<String>,
     pub backend: Option<String>,
     pub max_tokens: Option<u32>,
+    pub binary: Option<String>,
 }
 
 pub fn path(state_dir: &Path) -> PathBuf {
@@ -46,7 +47,7 @@ mod tests {
         let file = path(dir.path());
         std::fs::write(
             &file,
-            "host = \"0.0.0.0\"\nport = 8080\nmodel = \"gemma4-e2b\"\nsystem = \"be brief\"\nbackend = \"gpu\"\nmax_tokens = 128\n",
+            "host = \"0.0.0.0\"\nport = 8080\nmodel = \"gemma4-e2b\"\nsystem = \"be brief\"\nbackend = \"gpu\"\nmax_tokens = 128\nbinary = \"litert-lm\"\n",
         )
         .unwrap();
         let cfg = load(&file).unwrap();
@@ -59,6 +60,7 @@ mod tests {
                 system: Some("be brief".into()),
                 backend: Some("gpu".into()),
                 max_tokens: Some(128),
+                binary: Some("litert-lm".into()),
             }
         );
     }

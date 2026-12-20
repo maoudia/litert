@@ -212,6 +212,80 @@ pub fn resolve_binary(explicit: Option<&str>, from_env: Option<&str>) -> String 
     "litert-lm".to_string()
 }
 
+/// How the effective `litert-lm` path was chosen (Server view shows this).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BinarySource {
+    Explicit,   // Settings override (M4 wires this; today: nothing sets it)
+    Env,        // $LITERT_LM_BIN
+    ConfigFile, // config.toml `binary` key
+    Install,    // a common install location that exists
+    Path,       // bare `litert-lm`, resolved on PATH at spawn time
+}
+
+impl std::fmt::Display for BinarySource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            BinarySource::Explicit => "explicit path",
+            BinarySource::Env => "environment LITERT_LM_BIN",
+            BinarySource::ConfigFile => "config.toml",
+            BinarySource::Install => "install location",
+            BinarySource::Path => "PATH",
+        };
+        f.write_str(s)
+    }
+}
+
+/// Resolve the litert-lm binary: explicit > env > config.toml `binary` >
+/// common install locations > PATH. Pure: home/cwd are parameters, never
+/// read from env here, so tests inject temp dirs. Returns (path, source).
+///
+/// Install candidates, first existing wins (venv layout is platform-dependent):
+/// 1. `<home>/.local/bin/litert-lm[.exe]`   (pipx)
+/// 2. `<cwd>/.venv/bin/litert-lm[.exe]`     (unix) / `.venv/Scripts/...` (windows)
+/// 3. `<home>/.venv/bin/litert-lm[.exe]`    (unix) / `.venv/Scripts/...` (windows)
+///
+/// Note: the CLI keeps using the 2-arg `resolve_binary` (frozen behavior,
+/// M1 anti-goal); this chain is for the studio until the CLI adopts it.
+///
+/// The exe suffix ("" unix / ".exe" windows) and venv dir ("bin" unix /
+/// "Scripts" windows) are chosen with inline `#[cfg]` expressions inside
+/// this function — no separate helper — so per-OS function coverage stays
+/// at 100% (each OS only compiles its own branch).
+pub fn resolve_binary_detailed(
+    explicit: Option<&str>,
+    bin_env: Option<&str>,
+    config_binary: Option<&str>,
+    home: &Path,
+    cwd: &Path,
+) -> (String, BinarySource) {
+    if let Some(b) = explicit {
+        return (b.to_string(), BinarySource::Explicit);
+    }
+    if let Some(b) = bin_env {
+        return (b.to_string(), BinarySource::Env);
+    }
+    if let Some(b) = config_binary {
+        return (b.to_string(), BinarySource::ConfigFile);
+    }
+    #[cfg(windows)]
+    let (exe, venv_dir) = (".exe", "Scripts");
+    #[cfg(not(windows))]
+    let (exe, venv_dir) = ("", "bin");
+    let name = format!("litert-lm{exe}");
+    let candidates = [
+        home.join(".local/bin").join(&name),
+        cwd.join(".venv").join(venv_dir).join(&name),
+        home.join(".venv").join(venv_dir).join(&name),
+    ];
+    for candidate in candidates {
+        if candidate.is_file() {
+            return (candidate.display().to_string(), BinarySource::Install);
+        }
+    }
+    ("litert-lm".to_string(), BinarySource::Path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +373,108 @@ mod tests {
         std::fs::create_dir(dir.path().join("server.pid")).unwrap();
         let err = start(Some("true"), None, None, "127.0.0.1", 1, None, dir.path()).unwrap_err();
         assert!(err.contains("cannot write pid file"), "{err}");
+    }
+
+    #[test]
+    fn resolution_chain_order_and_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let cwd = tmp.path();
+        // explicit wins over everything
+        assert_eq!(
+            resolve_binary_detailed(Some("/x/lm"), Some("/e/lm"), Some("/c/lm"), home, cwd),
+            ("/x/lm".to_string(), BinarySource::Explicit)
+        );
+        // env next
+        assert_eq!(
+            resolve_binary_detailed(None, Some("/e/lm"), Some("/c/lm"), home, cwd),
+            ("/e/lm".to_string(), BinarySource::Env)
+        );
+        // config next
+        assert_eq!(
+            resolve_binary_detailed(None, None, Some("/c/lm"), home, cwd),
+            ("/c/lm".to_string(), BinarySource::ConfigFile)
+        );
+        // nothing set, nothing installed -> PATH name
+        assert_eq!(
+            resolve_binary_detailed(None, None, None, home, cwd),
+            ("litert-lm".to_string(), BinarySource::Path)
+        );
+    }
+
+    #[test]
+    fn install_locations_are_checked_in_order() {
+        // Platform-aware so the same test runs on all 3 OSes and covers both
+        // cfg branches across the CI matrix (exe suffix + venv dir name).
+        #[cfg(windows)]
+        let (exe, venv_dir) = ("litert-lm.exe", "Scripts");
+        #[cfg(not(windows))]
+        let (exe, venv_dir) = ("litert-lm", "bin");
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let cwd = tmp.path().join("cwd");
+        std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+        std::fs::create_dir_all(cwd.join(".venv").join(venv_dir)).unwrap();
+        std::fs::write(home.join(".local/bin").join(exe), b"").unwrap();
+        std::fs::write(cwd.join(".venv").join(venv_dir).join(exe), b"").unwrap();
+        // pipx location wins (first in chain)
+        assert_eq!(
+            resolve_binary_detailed(None, None, None, &home, &cwd),
+            (
+                home.join(".local/bin").join(exe).display().to_string(),
+                BinarySource::Install
+            )
+        );
+        // remove pipx one; cwd/.venv wins next
+        std::fs::remove_file(home.join(".local/bin").join(exe)).unwrap();
+        assert_eq!(
+            resolve_binary_detailed(None, None, None, &home, &cwd),
+            (
+                cwd.join(".venv")
+                    .join(venv_dir)
+                    .join(exe)
+                    .display()
+                    .to_string(),
+                BinarySource::Install
+            )
+        );
+        // remove it too; ~/.venv is the third candidate
+        std::fs::remove_file(cwd.join(".venv").join(venv_dir).join(exe)).unwrap();
+        std::fs::create_dir_all(home.join(".venv").join(venv_dir)).unwrap();
+        std::fs::write(home.join(".venv").join(venv_dir).join(exe), b"").unwrap();
+        assert_eq!(
+            resolve_binary_detailed(None, None, None, &home, &cwd),
+            (
+                home.join(".venv")
+                    .join(venv_dir)
+                    .join(exe)
+                    .display()
+                    .to_string(),
+                BinarySource::Install
+            )
+        );
+    }
+
+    #[test]
+    fn binary_source_display_strings() {
+        for (src, want) in [
+            (BinarySource::Explicit, "explicit path"),
+            (BinarySource::Env, "environment LITERT_LM_BIN"),
+            (BinarySource::ConfigFile, "config.toml"),
+            (BinarySource::Install, "install location"),
+            (BinarySource::Path, "PATH"),
+        ] {
+            assert_eq!(src.to_string(), want);
+        }
+    }
+
+    #[test]
+    fn config_parses_binary_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = crate::config::path(dir.path());
+        std::fs::write(&file, "binary = \"/opt/litert-lm\"\n").unwrap();
+        let cfg = crate::config::load(&file).unwrap();
+        assert_eq!(cfg.binary.as_deref(), Some("/opt/litert-lm"));
     }
 }
 
