@@ -134,15 +134,19 @@ mod imp {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-        QueryFullProcessImageNameW, STILL_ACTIVE, TerminateProcess,
+        QueryFullProcessImageNameW, TerminateProcess,
     };
+
+    /// GetExitCodeProcess returns this while a process is still running.
+    /// windows-sys does not re-export the constant, so pin the WinNT.h value.
+    const STILL_ACTIVE: u32 = 259;
 
     pub fn alive(pid: u32) -> bool {
         // SAFETY: handle obtained from OpenProcess is closed below; pid comes
         // from our pid file.
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle == 0 {
+            if handle.is_null() {
                 return false;
             }
             let mut code = 0u32;
@@ -157,7 +161,7 @@ mod imp {
         // the handle is closed on every path.
         let ok = unsafe {
             let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-            if handle == 0 {
+            if handle.is_null() {
                 0
             } else {
                 let r = TerminateProcess(handle, 1);
@@ -177,7 +181,7 @@ mod imp {
         // writes at most buf.len() UTF-16 units.
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle == 0 {
+            if handle.is_null() {
                 return None;
             }
             let mut buf = [0u16; 4096];
