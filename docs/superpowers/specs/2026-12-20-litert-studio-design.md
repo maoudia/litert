@@ -102,3 +102,41 @@ clap, ureq, or any GUI crate.
 - Tauri capability/permission config specifics.
 - Flatpak manifest details; which installer formats ship per platform first.
 - Whether `config.toml` keys gain a studio section or stay flat.
+
+## Builder review (2026-12-20, fresh-eyes subagent)
+
+Four questions where a wrong guess would reshape the plan. Resolutions:
+
+1. **How does the packaged studio get a `litert-lm` binary?** — Settled
+   (builder call): extend the core resolution chain — explicit path
+   (Settings) > `$LITERT_LM_BIN` > `config.toml` `binary` key > common
+   install locations (pipx `~/.local/bin`, `./.venv/bin`, `~/.venv/bin`) >
+   `litert-lm` on `PATH`. The Server view shows the effective path and how
+   it was found; Settings overrides it. **No bundling** of Python/litert-lm/
+   models in v1 — consistent with litert-cli's premise that the user
+   installs litert-lm, and models are 1–30 GB. Owner flagged to confirm.
+2. **Does the coverage gate apply to `crates/studio`?** — Settled (builder
+   call): the gate (100% functions / ≥99% lines) covers `crates/core` and
+   `crates/cli`. The studio's Rust side gets unit + integration tests
+   (streaming-bridge logic with an injectable event emitter; commands
+   against mock ports) but no percentage gate; the Svelte frontend gets
+   vitest component tests where cheap. Rationale: Tauri State/app-handle
+   harnesses add little signal per gate cost, and llvm-cov cannot see the
+   frontend at all.
+3. **What does "e2e" mean for the studio in CI?** — Settled (builder
+   call): e2e = the core + Tauri command layer driven headlessly against
+   the existing mock-server harness on all three OSes. No real GUI
+   automation in v1 (Tauri webdriver + xvfb/WebKitGTK/WebView2 across
+   three runner types is its own project; optional M5 stretch). CI runs
+   CPU-backend only; accelerator paths (npu/coreai/TensorRT) are validated
+   on real hardware, not in CI.
+4. **Code signing + notarization in v1?** — **Pending owner.** Default
+   unless told otherwise: v1 ships unsigned (macOS: documented Gatekeeper
+   right-click/`xattr` workaround; Windows: SmartScreen note). Signing +
+   notarization is a fast-follow needing an Apple Developer ID and CI
+   secrets. Does not block M1–M4.
+
+Also resolved by the builder without asking (standard defaults): single-
+conversation chat context; quitting the studio leaves the server running
+(matches the CLI's detached pid-file semantics); single-instance
+enforcement.
