@@ -1,4 +1,4 @@
-//! Server process lifecycle: pid/log state under `~/.litert-cli`, spawn,
+//! Server process lifecycle: pid/log state under `~/.lmkit`, spawn,
 //! stop, status. All paths and timings are injected so tests never touch the
 //! real HOME or wait on production timeouts.
 
@@ -20,10 +20,10 @@ pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Grace period `stop` gives the server to exit after SIGTERM.
 pub const STOP_GRACE: Duration = Duration::from_secs(5);
 
-/// `$LITERT_CLI_STATE_DIR`, else `$HOME/.litert-cli` (or `$USERPROFILE`).
+/// `$LMKIT_STATE_DIR`, else `$HOME/.lmkit` (or `$USERPROFILE`).
 pub fn state_dir() -> Result<PathBuf, String> {
     state_dir_from(
-        std::env::var_os("LITERT_CLI_STATE_DIR"),
+        std::env::var_os("LMKIT_STATE_DIR"),
         std::env::var_os("HOME"),
         std::env::var_os("USERPROFILE"),
     )
@@ -39,7 +39,7 @@ fn state_dir_from(
     }
     let base =
         pick(home, profile).ok_or_else(|| "neither HOME nor USERPROFILE is set".to_string())?;
-    Ok(Path::new(&base).join(".litert-cli"))
+    Ok(Path::new(&base).join(".lmkit"))
 }
 
 fn pick(home: Option<OsString>, profile: Option<OsString>) -> Option<OsString> {
@@ -188,7 +188,7 @@ pub fn serve(
 }
 
 /// Run the `litert-lm` binary with `args`, inheriting stdio. Used by
-/// `litert-cli model ...` and `litert-cli serve`.
+/// `lmkit model ...` and `lmkit serve`.
 pub fn passthrough(bin: &str, args: &[&str]) -> Result<(), String> {
     let status = Command::new(bin)
         .args(args)
@@ -227,10 +227,10 @@ mod tests {
         assert_eq!(dir, PathBuf::from("/tmp/override"));
 
         let dir = state_dir_from(None, Some(OsString::from("/home/x")), None).unwrap();
-        assert_eq!(dir, PathBuf::from("/home/x/.litert-cli"));
+        assert_eq!(dir, PathBuf::from("/home/x/.lmkit"));
 
         let dir = state_dir_from(None, None, Some(OsString::from("C:\\Users\\x"))).unwrap();
-        assert_eq!(dir, PathBuf::from("C:\\Users\\x/.litert-cli"));
+        assert_eq!(dir, PathBuf::from("C:\\Users\\x/.lmkit"));
 
         let err = state_dir_from(None, None, None).unwrap_err();
         assert!(err.contains("HOME"));

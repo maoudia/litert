@@ -8,7 +8,7 @@ python = "3.12"
 "cargo:cargo-llvm-cov" = "latest"
 
 [env]
-# Inside the repo, point litert-cli at the venv's litert-lm
+# Inside the repo, point lmkit at the venv's litert-lm
 # (Windows keeps console scripts in .venv\Scripts).
 LITERT_LM_BIN = "{{config_root}}/.venv/{{ 'Scripts/litert-lm.exe' if os_family() == 'windows' else 'bin/litert-lm' }}"
 

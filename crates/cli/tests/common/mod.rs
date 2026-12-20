@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use litert_cli::cli::Ctx;
+use lmkit_cli::cli::Ctx;
 
 // ------------------------------------------------------------------ mock HTTP
 
@@ -266,7 +266,7 @@ pub fn ctx(state_dir: &Path) -> (Ctx, SharedBuf, SharedBuf) {
 }
 
 pub fn run(ctx: &mut Ctx, args: &[&str]) -> std::process::ExitCode {
-    litert_cli::run_with(ctx, args.iter().map(|a| OsString::from(*a)))
+    lmkit_cli::run_with(ctx, args.iter().map(|a| OsString::from(*a)))
 }
 
 pub fn out_str(buf: &SharedBuf) -> String {

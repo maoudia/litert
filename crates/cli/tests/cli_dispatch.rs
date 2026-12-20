@@ -1,4 +1,4 @@
-//! Dispatch-level tests: every `litert-cli` subcommand driven through
+//! Dispatch-level tests: every `lmkit` subcommand driven through
 //! `run_with` against a mock OpenAI server and in-memory IO.
 
 mod common;
@@ -10,7 +10,7 @@ use common::{
     FailingReader, FailingWriter, MockRequest, MockResponse, MockServer, SharedBuf, echo_args,
     fake_echo, fake_fail, out_str, run,
 };
-use litert_cli::cli::ctx_from_env;
+use lmkit_cli::cli::ctx_from_env;
 
 fn chat_reply(content: &str) -> MockResponse {
     MockResponse::json(
@@ -71,21 +71,21 @@ fn help_and_version_go_to_stdout() {
     let dir = tempfile::tempdir().unwrap();
     let (mut ctx, out, err) = common::ctx(dir.path());
 
-    let code = run(&mut ctx, &["litert-cli", "--help"]);
+    let code = run(&mut ctx, &["lmkit", "--help"]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert!(out_str(&out).contains("Usage"), "out: {}", out_str(&out));
     assert!(out_str(&err).is_empty());
 
-    let code = run(&mut ctx, &["litert-cli", "--version"]);
+    let code = run(&mut ctx, &["lmkit", "--version"]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
-    assert!(out_str(&out).contains("litert-cli"));
+    assert!(out_str(&out).contains("lmkit"));
 }
 
 #[test]
 fn missing_subcommand_is_a_usage_error() {
     let dir = tempfile::tempdir().unwrap();
     let (mut ctx, out, err) = common::ctx(dir.path());
-    let code = run(&mut ctx, &["litert-cli"]);
+    let code = run(&mut ctx, &["lmkit"]);
     // clap usage errors exit with 2.
     assert_eq!(code, std::process::ExitCode::from(2));
     assert!(out_str(&out).is_empty());
@@ -101,7 +101,7 @@ fn ctx_from_env_reads_the_real_environment() {
 #[test]
 fn run_with_real_environment_prints_version() {
     // Covers the real entry point; output goes to the test's stdout.
-    let code = litert_cli::run(["litert-cli".into(), "--version".into()]);
+    let code = lmkit_cli::run(["lmkit".into(), "--version".into()]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
 }
 
@@ -117,7 +117,7 @@ fn chat_one_shot_sends_openai_request() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "chat",
             "--model",
             "m.litertlm",
@@ -149,7 +149,7 @@ fn chat_passes_system_max_tokens_and_backend() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "chat",
             "--model",
             "m",
@@ -194,7 +194,7 @@ fn chat_streams_tokens() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "chat",
             "--stream",
             "--model",
@@ -222,7 +222,7 @@ fn chat_reads_prompt_from_piped_stdin() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "chat",
             "--model",
             "m",
@@ -238,7 +238,7 @@ fn chat_reads_prompt_from_piped_stdin() {
 fn chat_rejects_empty_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let (mut ctx, _out, err) = common::ctx(dir.path());
-    let code = run(&mut ctx, &["litert-cli", "chat", "--model", "m", "   "]);
+    let code = run(&mut ctx, &["lmkit", "chat", "--model", "m", "   "]);
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err).contains("empty prompt"));
 }
@@ -248,7 +248,7 @@ fn chat_reads_stdin_and_rejects_when_empty() {
     let dir = tempfile::tempdir().unwrap();
     let (mut ctx, _out, err) = common::ctx(dir.path());
     ctx.stdin = Box::new(std::io::Cursor::new("  \n"));
-    let code = run(&mut ctx, &["litert-cli", "chat", "--model", "m"]);
+    let code = run(&mut ctx, &["lmkit", "chat", "--model", "m"]);
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err).contains("empty prompt"));
 }
@@ -261,7 +261,7 @@ fn chat_with_stdin_read_error() {
         fail_after: 0,
         calls: 0,
     });
-    let code = run(&mut ctx, &["litert-cli", "chat", "--model", "m"]);
+    let code = run(&mut ctx, &["lmkit", "chat", "--model", "m"]);
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err).contains("test: read failure"));
 }
@@ -278,7 +278,7 @@ fn chat_with_write_error() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "chat",
             "--model",
             "m",
@@ -302,7 +302,7 @@ fn chat_interactive_when_stdin_is_a_tty() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "chat",
             "--model",
             "m",
@@ -327,7 +327,7 @@ fn chat_stream_fails_when_server_is_down() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "chat",
             "--stream",
             "--model",
@@ -354,7 +354,7 @@ fn chat_unreadable_response_is_reported() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "chat",
             "--model",
             "m",
@@ -376,7 +376,7 @@ fn chat_response_without_content_is_reported() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "chat",
             "--model",
             "m",
@@ -401,7 +401,7 @@ fn chat_fails_when_server_is_down() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "chat",
             "--model",
             "m",
@@ -426,7 +426,7 @@ fn chat_model_from_env_wins_over_registry() {
 
     let code = run(
         &mut ctx,
-        &["litert-cli", "chat", "--port", &port_arg(&server), "Hi"],
+        &["lmkit", "chat", "--port", &port_arg(&server), "Hi"],
     );
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     let requests = rec.take();
@@ -450,7 +450,7 @@ fn chat_model_and_endpoint_from_config_file() {
     .unwrap();
 
     // No --host/--port/--model: everything comes from config.toml.
-    let code = run(&mut ctx, &["litert-cli", "chat", "Hi"]);
+    let code = run(&mut ctx, &["lmkit", "chat", "Hi"]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     let requests = rec.take();
     let body: serde_json::Value = serde_json::from_str(&requests[0].body).unwrap();
@@ -480,7 +480,7 @@ fn chat_model_defaults_to_the_single_registered_model() {
 
     let code = run(
         &mut ctx,
-        &["litert-cli", "chat", "--port", &port_arg(&server), "Hi"],
+        &["lmkit", "chat", "--port", &port_arg(&server), "Hi"],
     );
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     let requests = rec.take();
@@ -502,7 +502,7 @@ fn chat_without_any_model_lists_what_is_registered() {
 
     let code = run(
         &mut ctx,
-        &["litert-cli", "chat", "--port", &port_arg(&server), "Hi"],
+        &["lmkit", "chat", "--port", &port_arg(&server), "Hi"],
     );
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err).contains("2 registered (a, b)"));
@@ -522,7 +522,7 @@ fn chat_without_any_model_and_nothing_registered() {
 
     let code = run(
         &mut ctx,
-        &["litert-cli", "chat", "--port", &port_arg(&server), "Hi"],
+        &["lmkit", "chat", "--port", &port_arg(&server), "Hi"],
     );
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err).contains("nothing registered"));
@@ -551,7 +551,7 @@ fn embed_sends_input_and_prints_vector() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "embed",
             "--model",
             "emb",
@@ -587,7 +587,7 @@ fn embed_reads_stdin_and_rejects_empty() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "embed",
             "--model",
             "emb",
@@ -600,7 +600,7 @@ fn embed_reads_stdin_and_rejects_empty() {
 
     let (mut ctx2, _out2, err2) = common::ctx(dir.path());
     ctx2.stdin = Box::new(std::io::Cursor::new(""));
-    let code = run(&mut ctx2, &["litert-cli", "embed", "--model", "emb"]);
+    let code = run(&mut ctx2, &["lmkit", "embed", "--model", "emb"]);
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err2).contains("empty prompt"));
 }
@@ -613,7 +613,7 @@ fn logs_prints_the_server_log() {
     std::fs::write(dir.path().join("server.log"), "line one\nline two\n").unwrap();
     let (mut ctx, out, _err) = common::ctx(dir.path());
 
-    let code = run(&mut ctx, &["litert-cli", "logs"]);
+    let code = run(&mut ctx, &["lmkit", "logs"]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert_eq!(out_str(&out), "line one\nline two\n");
 }
@@ -622,7 +622,7 @@ fn logs_prints_the_server_log() {
 fn logs_missing_file_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let (mut ctx, _out, err) = common::ctx(dir.path());
-    let code = run(&mut ctx, &["litert-cli", "logs"]);
+    let code = run(&mut ctx, &["lmkit", "logs"]);
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err).contains("no log file"));
 }
@@ -635,7 +635,7 @@ fn logs_follow_stops_when_interrupted() {
     ctx.interrupt
         .store(true, std::sync::atomic::Ordering::SeqCst);
 
-    let code = run(&mut ctx, &["litert-cli", "logs", "--follow"]);
+    let code = run(&mut ctx, &["lmkit", "logs", "--follow"]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert!(out_str(&out).is_empty());
 }
@@ -647,9 +647,9 @@ fn completions_for_every_shell() {
     let dir = tempfile::tempdir().unwrap();
     let (mut ctx, out, _err) = common::ctx(dir.path());
     for shell in ["bash", "zsh", "fish", "powershell", "elvish"] {
-        let code = run(&mut ctx, &["litert-cli", "completions", shell]);
+        let code = run(&mut ctx, &["lmkit", "completions", shell]);
         assert_eq!(code, std::process::ExitCode::SUCCESS, "shell: {shell}");
-        assert!(out_str(&out).contains("litert-cli"), "shell: {shell}");
+        assert!(out_str(&out).contains("lmkit"), "shell: {shell}");
     }
 }
 
@@ -664,7 +664,7 @@ fn embed_with_dead_server_fails() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "embed",
             "--model",
             "e",
@@ -690,7 +690,7 @@ fn embed_unreadable_response_is_reported() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "embed",
             "--model",
             "e",
@@ -712,7 +712,7 @@ fn embed_response_without_embedding_is_reported() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "embed",
             "--model",
             "e",
@@ -737,10 +737,7 @@ fn status_tolerates_unreadable_models_response() {
 
     // Port answers but there is no pid file; the models listing fails
     // silently and the rest of the status still prints.
-    let code = run(
-        &mut ctx,
-        &["litert-cli", "status", "--port", &port_arg(&server)],
-    );
+    let code = run(&mut ctx, &["lmkit", "status", "--port", &port_arg(&server)]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert!(out_str(&out).contains("answering but no pid file"));
 }
@@ -758,7 +755,7 @@ fn start_with_unwritable_out_fails_after_spawning() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "start",
             "--binary",
             fake.to_str().unwrap(),
@@ -771,7 +768,7 @@ fn start_with_unwritable_out_fails_after_spawning() {
 
     // The server did spawn; clean it up with a healthy context.
     let (mut ctx2, _out2, _err2) = common::ctx(dir.path());
-    let _ = run(&mut ctx2, &["litert-cli", "stop"]);
+    let _ = run(&mut ctx2, &["lmkit", "stop"]);
 }
 
 #[test]
@@ -784,10 +781,7 @@ fn status_with_unwritable_out_fails() {
         calls: 0,
     });
 
-    let code = run(
-        &mut ctx,
-        &["litert-cli", "status", "--port", &port_arg(&server)],
-    );
+    let code = run(&mut ctx, &["lmkit", "status", "--port", &port_arg(&server)]);
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err).contains("test: write failure"));
 }
@@ -809,7 +803,7 @@ fn echo_run(
 #[test]
 fn model_list_passes_through() {
     let dir = tempfile::tempdir().unwrap();
-    let (code, exe, _err) = echo_run("list", dir.path(), &["litert-cli", "model", "list"]);
+    let (code, exe, _err) = echo_run("list", dir.path(), &["lmkit", "model", "list"]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert_eq!(echo_args(&exe), "list");
 }
@@ -820,7 +814,7 @@ fn model_import_minimal_and_full() {
     let (code, exe, err) = echo_run(
         "import-min",
         dir.path(),
-        &["litert-cli", "model", "import", "gemma.litertlm"],
+        &["lmkit", "model", "import", "gemma.litertlm"],
     );
     assert_eq!(
         code,
@@ -835,7 +829,7 @@ fn model_import_minimal_and_full() {
         "import-full",
         dir2.path(),
         &[
-            "litert-cli",
+            "lmkit",
             "model",
             "import",
             "gemma.litertlm",
@@ -868,7 +862,7 @@ fn model_delete_and_rename_pass_through() {
     let (code, exe, err) = echo_run(
         "delete",
         dir.path(),
-        &["litert-cli", "model", "delete", "old-id"],
+        &["lmkit", "model", "delete", "old-id"],
     );
     assert_eq!(
         code,
@@ -882,7 +876,7 @@ fn model_delete_and_rename_pass_through() {
     let (code, exe, err) = echo_run(
         "rename",
         dir2.path(),
-        &["litert-cli", "model", "rename", "a", "b"],
+        &["lmkit", "model", "rename", "a", "b"],
     );
     assert_eq!(
         code,
@@ -898,13 +892,13 @@ fn model_reports_failure_and_missing_binary() {
     let dir = tempfile::tempdir().unwrap();
     let (mut ctx, _out, err) = common::ctx(dir.path());
     ctx.bin = Some(fake_fail().to_string_lossy().into_owned());
-    let code = run(&mut ctx, &["litert-cli", "model", "list"]);
+    let code = run(&mut ctx, &["lmkit", "model", "list"]);
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err).contains("failed"));
 
     let (mut ctx2, _out2, err2) = common::ctx(dir.path());
     ctx2.bin = Some("/nonexistent/litert-lm-xyz".to_string());
-    let code = run(&mut ctx2, &["litert-cli", "model", "list"]);
+    let code = run(&mut ctx2, &["lmkit", "model", "list"]);
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err2).contains("cannot run"));
 }
@@ -916,7 +910,7 @@ fn serve_runs_in_the_foreground_with_config() {
         "serve",
         dir.path(),
         &[
-            "litert-cli",
+            "lmkit",
             "serve",
             "--host",
             "127.0.0.1",
@@ -939,7 +933,7 @@ fn serve_reports_failures() {
     let dir = tempfile::tempdir().unwrap();
     let (mut ctx, _out, err) = common::ctx(dir.path());
     ctx.bin = Some(fake_fail().to_string_lossy().into_owned());
-    let code = run(&mut ctx, &["litert-cli", "serve"]);
+    let code = run(&mut ctx, &["lmkit", "serve"]);
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err).contains("failed"));
 }

@@ -13,8 +13,8 @@ use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
 use crate::repl;
-use litert_core::domain::model::{resolve_model, with_backend};
-use litert_core::{config, logs, openai, supervisor};
+use lmkit_core::domain::model::{resolve_model, with_backend};
+use lmkit_core::{config, logs, openai, supervisor};
 
 /// The parts of the world the dispatcher touches: state dir, env-derived
 /// defaults, and the IO streams. Tests build this by hand.
@@ -88,7 +88,7 @@ pub fn run_with(ctx: &mut Ctx, args: impl IntoIterator<Item = std::ffi::OsString
 
 #[derive(Parser)]
 #[command(
-    name = "litert-cli",
+    name = "lmkit",
     version,
     about = "Start, stop and chat with the LiteRT-LM server"
 )]
@@ -117,7 +117,7 @@ enum Command {
         #[arg(long)]
         wait: bool,
     },
-    /// Stop the server started with `litert-cli start`
+    /// Stop the server started with `lmkit start`
     Stop,
     /// Show server status and loaded models
     Status {
@@ -293,7 +293,7 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
                 Some(pid) => writeln!(ctx.out, "server: running (pid {pid}) at {addr}")?,
                 None if supervisor::port_open(host, port) => writeln!(
                     ctx.out,
-                    "server: {addr} answering but no pid file (started outside litert-cli?)"
+                    "server: {addr} answering but no pid file (started outside lmkit?)"
                 )?,
                 None => {
                     writeln!(ctx.out, "server: not running")?;
@@ -451,7 +451,7 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
             Ok(())
         }
         Command::Completions { shell } => {
-            clap_complete::generate(*shell, &mut Cli::command(), "litert-cli", &mut ctx.out);
+            clap_complete::generate(*shell, &mut Cli::command(), "lmkit", &mut ctx.out);
             Ok(())
         }
     }

@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 
 use common::{FailingReader, FailingWriter, MockRequest, MockResponse, MockServer};
-use litert_cli::repl;
+use lmkit_cli::repl;
 
 fn ok_reply(content: &str) -> MockResponse {
     MockResponse::json(

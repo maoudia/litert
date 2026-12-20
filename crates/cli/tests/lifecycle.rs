@@ -8,7 +8,7 @@ use std::process::Command;
 #[cfg(unix)]
 use common::fake_ignore_term;
 use common::{MockResponse, MockServer, fake_fail, fake_sleep, out_str, run};
-use litert_core::{platform, supervisor};
+use lmkit_core::{platform, supervisor};
 
 fn free_port() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -31,7 +31,7 @@ fn start_status_stop_flow() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "start",
             "--binary",
             fake_sleep_bin(),
@@ -47,10 +47,7 @@ fn start_status_stop_flow() {
     );
     assert!(dir.path().join("server.pid").exists());
 
-    let code = run(
-        &mut ctx,
-        &["litert-cli", "status", "--port", &port.to_string()],
-    );
+    let code = run(&mut ctx, &["lmkit", "status", "--port", &port.to_string()]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert!(
         out_str(&out).contains("running (pid"),
@@ -58,15 +55,12 @@ fn start_status_stop_flow() {
         out_str(&out)
     );
 
-    let code = run(&mut ctx, &["litert-cli", "stop"]);
+    let code = run(&mut ctx, &["lmkit", "stop"]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert!(out_str(&out).contains("stopped"));
     assert!(!dir.path().join("server.pid").exists());
 
-    let code = run(
-        &mut ctx,
-        &["litert-cli", "status", "--port", &port.to_string()],
-    );
+    let code = run(&mut ctx, &["lmkit", "status", "--port", &port.to_string()]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert!(
         out_str(&out).contains("not running"),
@@ -194,7 +188,7 @@ fn start_wait_reports_ready() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "start",
             "--binary",
             fake_sleep_bin(),
@@ -223,7 +217,7 @@ fn start_wait_times_out() {
     let code = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "start",
             "--binary",
             fake_sleep_bin(),
@@ -240,7 +234,7 @@ fn start_wait_times_out() {
     );
     // The fake is still running; stop it through the CLI.
     let (mut ctx2, _out2, _err2) = common::ctx(dir.path());
-    let _ = run(&mut ctx2, &["litert-cli", "stop"]);
+    let _ = run(&mut ctx2, &["lmkit", "stop"]);
 }
 
 #[test]
@@ -338,7 +332,7 @@ fn status_reports_nothing_for_a_stale_pid_file() {
 fn stop_without_server_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let (mut ctx, out, _err) = common::ctx(dir.path());
-    let code = run(&mut ctx, &["litert-cli", "stop"]);
+    let code = run(&mut ctx, &["lmkit", "stop"]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert!(out_str(&out).contains("server was not running"));
 }
@@ -360,7 +354,7 @@ fn stop_cleans_up_a_stale_pid_file() {
     std::fs::write(dir.path().join("server.pid"), pid.to_string()).unwrap();
 
     let (mut ctx, out, _err) = common::ctx(dir.path());
-    let code = run(&mut ctx, &["litert-cli", "stop"]);
+    let code = run(&mut ctx, &["lmkit", "stop"]);
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert!(out_str(&out).contains("server was not running"));
     assert!(!dir.path().join("server.pid").exists());
@@ -382,7 +376,7 @@ fn stop_refuses_a_pid_that_is_not_litert() {
     std::fs::write(dir.path().join("server.pid"), pid.to_string()).unwrap();
 
     let (mut ctx, _out, err) = common::ctx(dir.path());
-    let code = run(&mut ctx, &["litert-cli", "stop"]);
+    let code = run(&mut ctx, &["lmkit", "stop"]);
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(out_str(&err).contains("does not look like litert-lm"));
     // Clean up the stranger.
@@ -406,7 +400,7 @@ fn stop_reports_a_process_that_ignores_sigterm() {
     .unwrap();
 
     let (mut ctx, _out, err) = common::ctx(dir.path());
-    let code = run(&mut ctx, &["litert-cli", "stop"]);
+    let code = run(&mut ctx, &["lmkit", "stop"]);
     assert_eq!(code, std::process::ExitCode::FAILURE);
     assert!(
         out_str(&err).contains("ignored SIGTERM"),
@@ -435,7 +429,7 @@ fn status_reports_an_external_server_and_its_models() {
 
     let code = run(
         &mut ctx,
-        &["litert-cli", "status", "--port", &server.port().to_string()],
+        &["lmkit", "status", "--port", &server.port().to_string()],
     );
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     let out = out_str(&out);
@@ -459,7 +453,7 @@ fn status_lists_models_of_a_managed_server() {
     let _ = run(
         &mut ctx,
         &[
-            "litert-cli",
+            "lmkit",
             "start",
             "--binary",
             fake_sleep_bin(),
@@ -469,12 +463,12 @@ fn status_lists_models_of_a_managed_server() {
     );
     let code = run(
         &mut ctx,
-        &["litert-cli", "status", "--port", &server.port().to_string()],
+        &["lmkit", "status", "--port", &server.port().to_string()],
     );
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     let out = out_str(&out);
     assert!(out.contains("running (pid"), "out: {out}");
     assert!(out.contains("managed"), "out: {out}");
 
-    let _ = run(&mut ctx, &["litert-cli", "stop"]);
+    let _ = run(&mut ctx, &["lmkit", "stop"]);
 }

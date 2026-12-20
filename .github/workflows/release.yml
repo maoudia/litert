@@ -34,11 +34,11 @@ jobs:
           case "${{ matrix.target }}" in
             *windows*) exe=".exe" ;;
           esac
-          cp "target/${{ matrix.target }}/release/litert-cli$exe" "litert-cli-${{ matrix.target }}$exe"
+          cp "target/${{ matrix.target }}/release/lmkit$exe" "lmkit-${{ matrix.target }}$exe"
       - uses: actions/upload-artifact@v4
         with:
-          name: litert-cli-${{ matrix.target }}
-          path: litert-cli-${{ matrix.target }}*
+          name: lmkit-${{ matrix.target }}
+          path: lmkit-${{ matrix.target }}*
 
   release:
     needs: build

@@ -62,7 +62,7 @@ pub fn chat(
             max_tokens,
             stream: None,
         })
-        .map_err(|e| format!("{e} (is the server running? try: litert-cli start)"))?
+        .map_err(|e| format!("{e} (is the server running? try: lmkit start)"))?
         .body_mut()
         .read_json::<Value>()
         .map_err(|e| format!("unreadable response: {e}"))?;
@@ -92,13 +92,13 @@ pub fn chat_stream(
             max_tokens,
             stream: Some(true),
         })
-        .map_err(|e| format!("{e} (is the server running? try: litert-cli start)"))?;
+        .map_err(|e| format!("{e} (is the server running? try: lmkit start)"))?;
     let mut reader = BufReader::new(response.into_body().into_reader());
     sse_loop(&mut reader, out)
 }
 
 /// Send one chat turn, streamed or not, writing the result to `out`.
-/// Shared by `litert-cli chat` and the interactive REPL.
+/// Shared by `lmkit chat` and the interactive REPL.
 #[allow(clippy::too_many_arguments)]
 pub fn send_turn(
     host: &str,

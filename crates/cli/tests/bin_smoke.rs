@@ -3,21 +3,21 @@
 
 #[test]
 fn binary_prints_version() {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_litert-cli"))
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lmkit"))
         .args(["--version"])
         .output()
         .expect("run binary");
     assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("litert-cli"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("lmkit"));
 }
 
 #[test]
 fn binary_without_home_errors() {
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_litert-cli"))
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lmkit"))
         .args(["status"])
         .env_remove("HOME")
         .env_remove("USERPROFILE")
-        .env_remove("LITERT_CLI_STATE_DIR")
+        .env_remove("LMKIT_STATE_DIR")
         .output()
         .expect("run binary");
     assert!(!out.status.success());

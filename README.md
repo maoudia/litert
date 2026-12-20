@@ -1,4 +1,4 @@
-# litert-cli
+# lmkit
 
 [![CI](https://github.com/maoudia/litertlm-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/maoudia/litertlm-tools/actions/workflows/ci.yml)
 [![Release](https://github.com/maoudia/litertlm-tools/actions/workflows/release.yml/badge.svg)](https://github.com/maoudia/litertlm-tools/actions/workflows/release.yml)
@@ -8,11 +8,11 @@ server from one command — a tiny supervisor and OpenAI-compatible client for
 on-device LLMs like [Gemma 4](https://huggingface.co/litert-community).
 
 ```bash
-litert-cli model import --from-huggingface-repo litert-community/gemma-4-E2B-it-litert-lm gemma-4-E2B-it.litertlm gemma4-e2b
-litert-cli start --wait                 # spawn the server in the background
-litert-cli status                       # running? which models?
-litert-cli chat "Summarize this"        # talk to it (or: litert-cli chat for REPL)
-litert-cli stop                         # terminate it
+lmkit model import --from-huggingface-repo litert-community/gemma-4-E2B-it-litert-lm gemma-4-E2B-it.litertlm gemma4-e2b
+lmkit start --wait                 # spawn the server in the background
+lmkit status                       # running? which models?
+lmkit chat "Summarize this"        # talk to it (or: lmkit chat for REPL)
+lmkit stop                         # terminate it
 ```
 
 ## Platforms
@@ -38,7 +38,7 @@ mise run setup    # .venv with litert-lm
 ```
 
 Inside the repo, `LITERT_LM_BIN` is set to the venv's `litert-lm`
-automatically, so `litert-cli start` finds the right binary.
+automatically, so `lmkit start` finds the right binary.
 
 ### Accelerator backends
 
@@ -65,27 +65,27 @@ cargo install --path crates/cli   # from a checkout
 
 Cargo workspace:
 
-- `crates/core` — `litert-core`: UI-agnostic domain logic, config, logs, the
+- `crates/core` — `lmkit-core`: UI-agnostic domain logic, config, logs, the
   OpenAI-compatible client, and the process supervisor. No CLI/GUI deps.
-- `crates/cli` — `litert-cli`: the clap command-line tool, a thin shell over
+- `crates/cli` — `lmkit`: the clap command-line tool, a thin shell over
   the core.
-- `crates/studio` — `litert-studio`: the Tauri desktop app (lands in M2).
+- `crates/studio` — `lmkit-studio`: the Tauri desktop app (lands in M2).
 
 Both binaries share one core; the CLI and the studio drive the same server
-and the same `~/.litert-cli` state.
+and the same `~/.lmkit` state.
 
 ## Usage
 
 ```bash
-litert-cli start [--binary PATH] [--config FILE] [--host HOST] [--port PORT] [--wait]
-litert-cli stop
-litert-cli status [--host HOST] [--port PORT]
-litert-cli serve [--binary PATH] [--config FILE] [--host HOST] [--port PORT]
-litert-cli chat [PROMPT] [--model M] [--system TEXT] [--max-tokens N] [--backend B] [--stream]
-litert-cli embed [TEXT] [--model M] [--backend B]
-litert-cli logs [-f]
-litert-cli model list|import|delete|rename ...
-litert-cli completions bash|zsh|fish|powershell|elvish
+lmkit start [--binary PATH] [--config FILE] [--host HOST] [--port PORT] [--wait]
+lmkit stop
+lmkit status [--host HOST] [--port PORT]
+lmkit serve [--binary PATH] [--config FILE] [--host HOST] [--port PORT]
+lmkit chat [PROMPT] [--model M] [--system TEXT] [--max-tokens N] [--backend B] [--stream]
+lmkit embed [TEXT] [--model M] [--backend B]
+lmkit logs [-f]
+lmkit model list|import|delete|rename ...
+lmkit completions bash|zsh|fish|powershell|elvish
 ```
 
 - The server binary is discovered as `--binary` → `$LITERT_LM_BIN` → `litert-lm`
@@ -95,12 +95,12 @@ litert-cli completions bash|zsh|fish|powershell|elvish
 - `chat` needs a model: `--model` → `$LITERT_LM_MODEL` → `config.toml` → the
   single registered model. No prompt and a terminal: interactive REPL
   (`/exit` to leave). `--stream` prints tokens as they arrive.
-- `model` manages the local registry (`litert-cli model import --help` shows
+- `model` manages the local registry (`lmkit model import --help` shows
   the Hugging Face flags) and passes through to `litert-lm`.
-- Defaults live in `~/.litert-cli/config.toml`
+- Defaults live in `~/.lmkit/config.toml`
   (`host`, `port`, `model`, `system`, `backend`, `max_tokens`).
-- State lives in `~/.litert-cli/` (`server.pid`, `server.log`; override the
-  directory with `$LITERT_CLI_STATE_DIR`). `stop` only kills a process whose
+- State lives in `~/.lmkit/` (`server.pid`, `server.log`; override the
+  directory with `$LMKIT_STATE_DIR`). `stop` only kills a process whose
   executable still looks like litert, so a stale pid file can't take down an
   innocent process.
 

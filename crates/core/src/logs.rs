@@ -1,4 +1,4 @@
-//! Read and follow the server log file (`~/.litert-cli/server.log`).
+//! Read and follow the server log file (`~/.lmkit/server.log`).
 
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};

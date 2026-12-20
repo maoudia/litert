@@ -1,8 +1,8 @@
 [package]
-name = "litert-core"
+name = "lmkit-core"
 version = "0.2.0"
 edition = "2024"
-description = "UI-agnostic core for litert-cli and litert-studio: domain logic, config, logs, OpenAI client, process supervisor"
+description = "UI-agnostic core for lmkit and lmkit-studio: domain logic, config, logs, OpenAI client, process supervisor"
 license = "MIT"
 repository = "https://github.com/maoudia/litertlm-tools"
 

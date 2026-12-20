@@ -18,7 +18,7 @@ pub fn resolve_model(
     match pick_single(&ids) {
         Some(m) => Ok(m.to_string()),
         None if ids.is_empty() => Err("no model: nothing registered yet; import one with: \
-             litert-cli model import --from-huggingface-repo \
+             lmkit model import --from-huggingface-repo \
              litert-community/gemma-4-E2B-it-litert-lm \
              gemma-4-E2B-it.litertlm gemma4-e2b"
             .into()),

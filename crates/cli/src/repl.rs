@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, Write};
 
-use litert_core::openai;
+use lmkit_core::openai;
 
 /// Read lines from `input`, send each as a chat turn, until EOF, `/exit`, or
 /// `/quit`. Per-turn server errors are printed and the session continues.

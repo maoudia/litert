@@ -1,5 +1,5 @@
 [package]
-name = "litert-cli"
+name = "lmkit-cli"
 version = "0.2.0"
 edition = "2024"
 description = "Start, stop, monitor and chat with the LiteRT-LM server"
@@ -8,8 +8,12 @@ repository = "https://github.com/maoudia/litertlm-tools"
 keywords = ["litert", "llm", "cli", "openai"]
 categories = ["command-line-utilities"]
 
+[[bin]]
+name = "lmkit"
+path = "src/main.rs"
+
 [dependencies]
-litert-core = { path = "../core", version = "0.2.0" }
+lmkit-core = { path = "../core", version = "0.2.0" }
 clap = { workspace = true }
 clap_complete = { workspace = true }
 
