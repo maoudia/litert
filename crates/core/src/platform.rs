@@ -185,11 +185,16 @@ mod imp {
                 return None;
             }
             let mut buf = [0u16; 4096];
-            let mut len = 0u32;
-            // A failed query leaves len at 0, yielding "" — the pid-reuse
-            // guard then refuses to kill, which is the safe direction.
-            let _ = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+            // lpdwSize is the buffer capacity on INPUT — it must start at
+            // buf.len(); starting at 0 leaves the function nowhere to write.
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
             CloseHandle(handle);
+            if ok == 0 {
+                // Query failed: unknown identity. Return None so the guard
+                // allows the kill (best effort), matching the unix path.
+                return None;
+            }
             Some(String::from_utf16_lossy(&buf[..len as usize]))
         }
     }
