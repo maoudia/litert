@@ -5,6 +5,7 @@
 [tools]
 rust = "stable"
 python = "3.12"
+node = "22"
 "cargo:cargo-llvm-cov" = "latest"
 
 [env]
@@ -47,15 +48,22 @@ run = "cargo fmt"
 [tasks.clippy]
 description = "Lint (warnings are errors)"
 run = "cargo clippy --all-targets -- -D warnings"
+depends = ["studio-frontend"]
 
 [tasks.test]
 description = "Run the tests"
 run = "cargo test"
+depends = ["studio-frontend"]
 
 [tasks.coverage]
 description = "Coverage gate: 100% functions, >= 99% lines (see README)"
 run = "cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-under-lines 99 --ignore-filename-regex test_io"
+depends = ["studio-frontend"]
 
 [tasks.studio]
 description = "Run the LMKit Studio desktop app in dev mode"
 run = "cd crates/studio && npm run tauri dev"
+
+[tasks.studio-frontend]
+description = "Build the studio frontend once (required by generate_context!)"
+run = "cd crates/studio && npm ci && npm run build"

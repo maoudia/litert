@@ -33,7 +33,7 @@ all three platforms:
 
 ```bash
 mise trust        # trust this repo's mise.toml (once)
-mise install      # rust + python + cargo-llvm-cov
+mise install      # rust + python + node + cargo-llvm-cov
 mise run setup    # .venv with litert-lm
 ```
 
@@ -79,14 +79,22 @@ and the same `~/.lmkit` state.
 The Tauri desktop app in `crates/studio`. M2 ships the **Server view**:
 a status card (running state, pid, `host:port`, effective binary and its
 source), Start/Stop buttons, and the server log tail with a refresh button.
-Chat, models and settings land in later milestones.
+M3 adds the **Chat view** with streaming replies. Models and settings land
+in later milestones.
 
-Dev run (needs Node.js; `mise setup` first for the `litert-lm` venv):
+Dev run (Node.js comes from `mise install`; `mise run setup` first for the
+`litert-lm` venv):
 
 ```bash
 cd crates/studio && npm install   # once
 mise run studio                   # from the repo root; opens the app
 ```
+
+The Rust side embeds the built frontend (`generate_context!` reads
+`crates/studio/web/dist`), so build it once with `mise run studio-frontend`
+(`npm ci && npm run build`). `mise run test`, `mise run clippy` and
+`mise run coverage` build it first automatically — on a fresh clone,
+`cargo test` works with no manual step.
 
 Frontend tests run with vitest (`cd crates/studio && npm test`); the Rust
 command layer with `cargo test -p lmkit-studio`. CI builds and tests the
