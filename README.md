@@ -57,9 +57,22 @@ LiteRT-LM expects, e.g. `gemma4-e2b,npu`).
 ## Install the CLI
 
 ```bash
-cargo install --path .          # from a checkout
+cargo install --path crates/cli   # from a checkout
 # or download a release binary from the Releases page
 ```
+
+## Repository layout
+
+Cargo workspace:
+
+- `crates/core` — `litert-core`: UI-agnostic domain logic, config, logs, the
+  OpenAI-compatible client, and the process supervisor. No CLI/GUI deps.
+- `crates/cli` — `litert-cli`: the clap command-line tool, a thin shell over
+  the core.
+- `crates/studio` — `litert-studio`: the Tauri desktop app (lands in M2).
+
+Both binaries share one core; the CLI and the studio drive the same server
+and the same `~/.litert-cli` state.
 
 ## Usage
 

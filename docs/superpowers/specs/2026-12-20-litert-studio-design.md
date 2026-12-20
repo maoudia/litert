@@ -94,6 +94,13 @@ clap, ureq, or any GUI crate.
   M4 Models + Settings → M5 packaging + CI.
 - Streaming bridge: worker thread + `std::sync::mpsc` → Tauri event channel;
   spike at the start of M3.
+- **M1 delivery note (builder call):** M1 lands the workspace + module
+  structure + domain extraction with the CLI's behavior unchanged. The port
+  *traits* (`ChatGateway`, `ServerSupervisor`, `ModelStore`) are deferred to
+  M2 — the mock-server harness already provides testability, and traits earn
+  their keep when a second consumer (the studio) needs to mock them. M1's
+  core exposes concrete modules (`openai`, `supervisor`, `domain`, `config`,
+  `logs`, `platform`) that both the CLI and the studio consume directly.
 
 ## Left to the builder
 
