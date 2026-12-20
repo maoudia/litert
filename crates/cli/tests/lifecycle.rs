@@ -5,7 +5,9 @@ mod common;
 
 use std::process::Command;
 
-use common::{MockResponse, MockServer, fake_fail, fake_ignore_term, fake_sleep, out_str, run};
+#[cfg(unix)]
+use common::fake_ignore_term;
+use common::{MockResponse, MockServer, fake_fail, fake_sleep, out_str, run};
 use litert_core::{platform, supervisor};
 
 fn free_port() -> u16 {
