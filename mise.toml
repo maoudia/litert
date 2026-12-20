@@ -1,0 +1,23 @@
+[tools]
+rust = "stable"
+python = "3.12"
+
+[env]
+LITERT_LM_BIN = "{{config_root}}/.venv/bin/litert-lm"
+
+[tasks.setup]
+description = "Create .venv and install litert-lm"
+run = """
+python -m venv .venv
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install litert-lm
+"""
+
+[tasks.setup-npu]
+description = "Add nightly + Apple CoreAI backend for the NPU (macOS only)"
+run = ".venv/bin/pip install litert-lm-nightly litert-lm-api-nightly litert-lm-builder-nightly ai-edge-litert-sdk-apple-coreai-nightly"
+
+[tasks.serve]
+description = "Run the LiteRT-LM server in the foreground"
+run = ".venv/bin/litert-lm serve --host 127.0.0.1 --port 9379"
+depends = ["setup"]
