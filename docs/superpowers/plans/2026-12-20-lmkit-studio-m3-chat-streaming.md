@@ -418,3 +418,10 @@ All green.
 3. **Type consistency:** `ChatEvent`/`ChatRequest`/`ChatCmds`/`ChatBridge` names + serde shapes identical across T2 (Rust), T3 (TS unions, vitest), and the command; `HistoryMsg`/`Role` shared T1→T2; channel name "lmkit://chat" pinned in both ends.
 4. **Review Focus:** all 5 items have named tests (T1: #5; T2: #1,#2,#3; T3: #4).
 5. **Proportion:** plan ≈ spec-sized; code blocks are contracts.
+## Deferred to later milestones (from M3 execution + final review)
+
+- **M4 backlog:** turn cancellation/timeout + producer `catch_unwind` (panic currently closes the channel and the consumer emits Done for a dead turn — theoretical, core is Result-based); mock request-body assertion (history-on-wire proven link-by-link, not end-to-end); `svelte-check` typecheck in frontend CI (M2 carry); model picker for chat + stop-generation button (M3 carry); logs event-stream revisit (M2 carry — poll-and-reread survived M3); tablist a11y (`role=tab`/`tabpanel` + arrow keys); error-partial-enters-history decision (comment pinned in `chatState.ts`); unbounded history growth / context overflow (server error surfaces as banner; stateless-core design).
+- **When the CLI freeze lifts:** collapse `chat_stream`/`chat_stream_with_history` duplication (have `chat_stream` delegate with empty history) — plan-mandated duplication today, drift hazard later.
+- **Someday:** README footnote on `npm install` (dev-run) vs `npm ci` (task) lockfile desync.
+- **Owner GUI-smoke items:** window/Chat flow, tab-switch keep-alive feel, scroll-on-show timing, a11y glance.
+- **M5 (carried):** real icons, `csp` hardening, single-instance window-focus.
