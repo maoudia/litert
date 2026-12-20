@@ -1993,6 +1993,7 @@ dependencies = [
  "lmkit-core",
  "serde",
  "tauri",
+ "tauri-build",
  "tauri-plugin-single-instance",
  "tempfile",
 ]

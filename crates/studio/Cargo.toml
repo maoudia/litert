@@ -10,6 +10,9 @@ repository = "https://github.com/maoudia/litertlm-tools"
 name = "lmkit_studio"
 path = "src/lib.rs"
 
+[build-dependencies]
+tauri-build = { workspace = true }
+
 [dependencies]
 lmkit-core = { path = "../core", version = "0.2.0" }
 tauri = { workspace = true }

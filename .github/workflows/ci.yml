@@ -21,15 +21,40 @@ jobs:
           components: rustfmt, clippy, llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
-      # lmkit-studio joins CI in its own job (Task 3: needs webkit deps on
-      # Linux); the main job stays core+cli until then.
+      # lmkit-studio has its own job below (it needs webkit deps on Linux);
+      # the main job stays core+cli.
       - run: cargo clippy --all-targets --workspace --exclude lmkit-studio -- -D warnings
       - run: cargo test --workspace --exclude lmkit-studio
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
       # Coverage gate: 100% of functions, >= 99% of lines, core+cli only
-      # (lmkit-studio is exempt by spec ruling; its tests run in-crate).
+      # (lmkit-studio is exempt by spec ruling; its tests run in the studio
+      # job below).
       # crates/core/src/test_io.rs is test scaffolding (failing IO doubles)
       # and is excluded; see README.
       - run: cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-under-lines 99 --ignore-filename-regex test_io
+
+  studio:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Linux WebKit deps
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Frontend
+        working-directory: crates/studio
+        run: |
+          npm ci
+          npm run build
+          npm test
+      - run: cargo clippy -p lmkit-studio --all-targets -- -D warnings
+      - run: cargo test -p lmkit-studio

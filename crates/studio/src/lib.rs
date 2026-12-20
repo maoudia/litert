@@ -160,3 +160,18 @@ pub mod commands {
 }
 
 pub use commands::{server_logs, server_start, server_status, server_stop};
+
+/// Run the desktop app: single instance, the four Server commands wired to
+/// the Tauri invoke handler, and the frontend embedded from `web/dist`.
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
+        .invoke_handler(tauri::generate_handler![
+            server_status,
+            server_start,
+            server_stop,
+            server_logs
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

@@ -55,3 +55,7 @@ run = "cargo test"
 [tasks.coverage]
 description = "Coverage gate: 100% functions, >= 99% lines (see README)"
 run = "cargo llvm-cov --fail-under-functions 100 --fail-under-lines 99 --ignore-filename-regex test_io"
+
+[tasks.studio]
+description = "Run the LMKit Studio desktop app in dev mode"
+run = "cd crates/studio && npm run tauri dev"

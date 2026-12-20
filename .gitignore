@@ -1,2 +1,5 @@
 /target
 .venv
+crates/studio/node_modules/
+crates/studio/web/dist/
+crates/studio/gen/
