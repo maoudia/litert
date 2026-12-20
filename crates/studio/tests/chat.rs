@@ -1,0 +1,255 @@
+//! Chat-bridge tests: real sockets against a scripted local SSE server —
+//! no mocks of the code under test. Every environment-derived value is
+//! injected through `ChatCmds` fields; no test mutates process env.
+
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use lmkit_core::config;
+use lmkit_core::openai::{HistoryMsg, Role};
+use lmkit_studio::chat::ResolvedTurn;
+use lmkit_studio::{ChatBridge, ChatCmds, ChatEvent, ChatRequest, Emitter};
+
+#[path = "support/sse_server.rs"]
+mod sse_server;
+use sse_server::{Script, SseServer};
+
+// ------------------------------------------------------------- test harness
+
+/// An [`Emitter`] that records everything it receives.
+#[derive(Default)]
+struct CollectingEmitter {
+    events: Mutex<Vec<ChatEvent>>,
+}
+
+impl Emitter for CollectingEmitter {
+    fn emit(&self, event: ChatEvent) {
+        self.events.lock().unwrap().push(event);
+    }
+}
+
+/// A recording emitter: the concrete handle (to inspect events) and its
+/// trait-object view (what the bridge takes).
+fn collector() -> (Arc<CollectingEmitter>, Arc<dyn Emitter>) {
+    let concrete = Arc::new(CollectingEmitter::default());
+    // `.clone()` (not `Arc::clone`) so the receiver fixes the type and the
+    // result coerces to the trait object.
+    (Arc::clone(&concrete), concrete.clone())
+}
+
+fn turn_of(event: &ChatEvent) -> u32 {
+    match event {
+        ChatEvent::Token { turn, .. }
+        | ChatEvent::Done { turn }
+        | ChatEvent::Error { turn, .. } => *turn,
+    }
+}
+
+/// Poll the collected events until a terminal event (Done or Error) for
+/// `turn` shows up; bounded so a broken bridge fails instead of hanging
+/// the suite.
+fn wait_for_turn_end(emitter: &CollectingEmitter, turn: u32) -> Vec<ChatEvent> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let events = emitter.events.lock().unwrap().clone();
+        if events.iter().any(|e| {
+            turn_of(e) == turn && matches!(e, ChatEvent::Done { .. } | ChatEvent::Error { .. })
+        }) {
+            return events;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no terminal event for turn {turn} within 5s: {events:?}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn target(server: &SseServer) -> ResolvedTurn {
+    let (host, port) = server.addr();
+    ResolvedTurn {
+        host,
+        port,
+        model: "m".into(),
+        system: None,
+        max_tokens: None,
+    }
+}
+
+// -------------------------------------------------------------------- tests
+
+#[test]
+fn token_stream_preserves_order_and_utf8() {
+    let mut server = SseServer::start(Script::default());
+    let bridge = ChatBridge::new();
+    let (probe, emitter) = collector();
+    let turn = bridge
+        .spawn_turn(Arc::clone(&emitter), &target(&server), "Hi", &[])
+        .unwrap();
+    let events = wait_for_turn_end(&probe, turn);
+    server.shutdown();
+    assert_eq!(
+        events,
+        vec![
+            ChatEvent::Token {
+                turn,
+                text: "Hel".into()
+            },
+            ChatEvent::Token {
+                turn,
+                text: "lo".into()
+            },
+            ChatEvent::Token {
+                turn,
+                text: "héllo🌍".into()
+            },
+            ChatEvent::Token {
+                turn,
+                text: "!".into()
+            },
+            ChatEvent::Done { turn },
+        ]
+    );
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            ChatEvent::Token { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "Hellohéllo🌍!");
+}
+
+#[test]
+fn mid_stream_abort_yields_error_after_tokens() {
+    let mut server = SseServer::start(Script::AbortAfter(2));
+    let bridge = ChatBridge::new();
+    let (probe, emitter) = collector();
+    let turn = bridge
+        .spawn_turn(Arc::clone(&emitter), &target(&server), "Hi", &[])
+        .unwrap();
+    let events = wait_for_turn_end(&probe, turn);
+    server.shutdown();
+    // Exactly the first two default tokens, then an Error — and no Done
+    // after (or before) the Error.
+    assert_eq!(events.len(), 3, "{events:?}");
+    assert!(
+        matches!(&events[0], ChatEvent::Token { text, .. } if text == "Hel"),
+        "{events:?}"
+    );
+    assert!(
+        matches!(&events[1], ChatEvent::Token { text, .. } if text == "lo"),
+        "{events:?}"
+    );
+    match &events[2] {
+        ChatEvent::Error { turn: t, message } => {
+            assert_eq!(*t, turn);
+            assert!(!message.is_empty());
+        }
+        other => panic!("expected Error, got {other:?}"),
+    }
+    assert!(!events.iter().any(|e| matches!(e, ChatEvent::Done { .. })));
+}
+
+#[test]
+fn spawn_turn_errors_when_server_down() {
+    let server = SseServer::down();
+    let (probe, emitter) = collector();
+    let err = ChatBridge::new()
+        .spawn_turn(Arc::clone(&emitter), &target(&server), "Hi", &[])
+        .unwrap_err();
+    assert!(err.contains("server not running"), "{err}");
+    assert!(probe.events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn turn_ids_increment() {
+    let mut server = SseServer::start(Script::default());
+    let bridge = ChatBridge::new();
+    let (probe, emitter) = collector();
+    let first = bridge
+        .spawn_turn(Arc::clone(&emitter), &target(&server), "q1", &[])
+        .unwrap();
+    wait_for_turn_end(&probe, first);
+    let second = bridge
+        .spawn_turn(Arc::clone(&emitter), &target(&server), "q2", &[])
+        .unwrap();
+    assert_eq!(second, first + 1);
+    let events = wait_for_turn_end(&probe, second);
+    server.shutdown();
+    // Every turn's events carry that turn's id and end with Done.
+    for turn in [first, second] {
+        let turn_events: Vec<&ChatEvent> = events.iter().filter(|e| turn_of(e) == turn).collect();
+        assert!(
+            turn_events
+                .last()
+                .is_some_and(|e| matches!(e, ChatEvent::Done { .. })),
+            "turn {turn}: {events:?}"
+        );
+    }
+}
+
+#[test]
+fn effective_resolves_model_system_and_max_tokens() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config::path(dir.path()),
+        "model = \"cfg-model\"\nbackend = \"npu\"\nsystem = \"be brief\"\nmax_tokens = 128\n",
+    )
+    .unwrap();
+    let cmds = ChatCmds {
+        state_dir: dir.path().to_path_buf(),
+        env_model: Some("env-model".into()),
+    };
+    // Core precedence is explicit > env > config:
+    let resolved = cmds.effective(None).unwrap();
+    assert_eq!(resolved.model, "env-model,npu"); // env beats config
+    assert_eq!(resolved.system.as_deref(), Some("be brief"));
+    assert_eq!(resolved.max_tokens, Some(128));
+    let resolved = cmds.effective(Some("req")).unwrap();
+    assert_eq!(resolved.model, "req,npu"); // explicit wins
+    assert_eq!(resolved.system.as_deref(), Some("be brief"));
+    assert_eq!(resolved.max_tokens, Some(128));
+
+    // Error path: no model in env/config AND the server unreachable —
+    // resolve_model's single-registered-model query fails.
+    let dir = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener); // guaranteed closed port
+    std::fs::write(config::path(dir.path()), format!("port = {port}\n")).unwrap();
+    let cmds = ChatCmds {
+        state_dir: dir.path().to_path_buf(),
+        env_model: None,
+    };
+    let err = cmds.effective(None).unwrap_err();
+    assert!(err.contains("is the server running"), "{err}");
+}
+
+#[test]
+fn chat_request_round_trips_the_wire_shape() {
+    let wire = r#"{"prompt": "Hi", "history": [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "a1"}
+    ]}"#;
+    let req: ChatRequest = serde_json::from_str(wire).unwrap();
+    assert_eq!(req.prompt, "Hi");
+    assert_eq!(req.history.len(), 2);
+    assert_eq!(
+        req.history[0],
+        HistoryMsg {
+            role: Role::User,
+            content: "q1".into()
+        }
+    );
+    assert_eq!(
+        req.history[1],
+        HistoryMsg {
+            role: Role::Assistant,
+            content: "a1".into()
+        }
+    );
+    // Unknown roles are rejected: the wire only speaks user/assistant.
+    let bad = r#"{"prompt": "Hi", "history": [{"role": "system", "content": "x"}]}"#;
+    assert!(serde_json::from_str::<ChatRequest>(bad).is_err());
+}

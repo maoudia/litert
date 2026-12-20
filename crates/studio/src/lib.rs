@@ -1,7 +1,11 @@
 //! lmkit-studio command layer: thin ports over lmkit-core for the Server
-//! view. All environment-derived values are injected (ServerCmds fields),
-//! so tests never mutate process env. The `#[tauri::command]` wrappers fill
-//! the injections from the real environment.
+//! view and the chat bridge. All environment-derived values are injected
+//! (ServerCmds/ChatCmds fields), so tests never mutate process env. The
+//! `#[tauri::command]` wrappers fill the injections from the real
+//! environment.
+
+pub mod chat;
+pub use chat::{ChatBridge, ChatCmds, ChatEvent, ChatRequest, Emitter};
 
 use std::path::PathBuf;
 use std::time::Duration;
