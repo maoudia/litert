@@ -1,5 +1,5 @@
 //! Model-resolution domain logic: which model a request targets and how the
-//! backend hint reaches the server. UI-agnostic; lives in the core later.
+//! backend hint reaches the server. UI-agnostic; lives in the core.
 
 use crate::openai;
 

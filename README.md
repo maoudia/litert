@@ -1,7 +1,7 @@
 # litert-cli
 
-[![CI](https://github.com/maoudia/litert-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/maoudia/litert-cli/actions/workflows/ci.yml)
-[![Release](https://github.com/maoudia/litert-cli/actions/workflows/release.yml/badge.svg)](https://github.com/maoudia/litert-cli/actions/workflows/release.yml)
+[![CI](https://github.com/maoudia/litert/actions/workflows/ci.yml/badge.svg)](https://github.com/maoudia/litert/actions/workflows/ci.yml)
+[![Release](https://github.com/maoudia/litert/actions/workflows/release.yml/badge.svg)](https://github.com/maoudia/litert/actions/workflows/release.yml)
 
 Start, stop, monitor and chat with the [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM)
 server from one command — a tiny supervisor and OpenAI-compatible client for
@@ -119,7 +119,7 @@ publishes release binaries (macOS arm64/x86_64, Linux x86_64, Windows
 x86_64) to GitHub Releases.
 
 Coverage is gated at **100% of functions and ≥99% of lines**
-(`src/test_io.rs` — failing IO doubles for tests — is excluded). Every error
+(`crates/core/src/test_io.rs` — failing IO doubles for tests — is excluded). Every error
 path, including the platform process-management failures, is exercised; the
 few sub-100% lines are llvm-cov partial-region artifacts on lines that do
 execute.

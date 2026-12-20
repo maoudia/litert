@@ -1,5 +1,5 @@
 //! Platform process operations: liveness, termination, executable path, and
-//! detached spawn. Kept thin so [`crate::server`] stays pure logic; every
+//! detached spawn. Kept thin so [`crate::supervisor`] stays pure logic; every
 //! failure arm is reachable from tests (dead pids, bad binary paths).
 
 /// True if a process with this pid exists.
