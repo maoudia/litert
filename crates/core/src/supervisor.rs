@@ -216,11 +216,12 @@ pub fn resolve_binary(explicit: Option<&str>, from_env: Option<&str>) -> String 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BinarySource {
-    Explicit,   // Settings override (M4 wires this; today: nothing sets it)
-    Env,        // $LITERT_LM_BIN
+    Explicit, // Settings override (M4 wires this; today: nothing sets it)
+    Env,      // $LITERT_LM_BIN
+    #[serde(rename = "config")] // wire contract: serde's lowercase rule would give "configfile"
     ConfigFile, // config.toml `binary` key
-    Install,    // a common install location that exists
-    Path,       // bare `litert-lm`, resolved on PATH at spawn time
+    Install,  // a common install location that exists
+    Path,     // bare `litert-lm`, resolved on PATH at spawn time
 }
 
 impl std::fmt::Display for BinarySource {
@@ -465,6 +466,22 @@ mod tests {
             (BinarySource::Path, "PATH"),
         ] {
             assert_eq!(src.to_string(), want);
+        }
+    }
+
+    #[test]
+    fn binary_source_wire_strings() {
+        // Frontend contract (Task 3 types.ts): "explicit"|"env"|"config"|
+        // "install"|"path". serde's lowercase rule maps ConfigFile to
+        // "configfile", hence the per-variant rename on the enum.
+        for (src, want) in [
+            (BinarySource::Explicit, "explicit"),
+            (BinarySource::Env, "env"),
+            (BinarySource::ConfigFile, "config"),
+            (BinarySource::Install, "install"),
+            (BinarySource::Path, "path"),
+        ] {
+            assert_eq!(serde_json::to_value(src).unwrap(), serde_json::json!(want));
         }
     }
 
