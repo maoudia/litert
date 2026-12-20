@@ -148,6 +148,9 @@ fn start_with_missing_binary_fails() {
 fn start_with_immediately_dying_binary_fails() {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
+    // Warm the fake's first exec (a cold first exec of a fresh binary can
+    // outlast the 300ms fail-fast window); the run below is what is timed.
+    let _ = Command::new(fake_fail()).status();
     let err = server::start(
         Some(fake_fail().to_str().unwrap()),
         None,
@@ -243,9 +246,13 @@ fn start_passes_config_to_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let exe = common::fake_echo("config", dir.path());
     let port = free_port();
-    // The echo fake exits immediately, so start fails fast — but only after
-    // building the argument list, which we can inspect.
-    let err = server::start(
+    // The echo fake records its args and exits. Whether start returns Err
+    // (fake died inside the fail-fast window) or Ok (fake still alive when
+    // the window elapsed) depends on process-exec timing, so the result is
+    // not asserted here — fail-fast detection is covered by
+    // start_with_immediately_dying_binary_fails. The assertion is that
+    // --config reached the server's argument list.
+    let _ = server::start(
         Some(exe.to_str().unwrap()),
         None,
         Some("npu.json"),
@@ -253,11 +260,17 @@ fn start_passes_config_to_the_server() {
         port,
         None,
         dir.path(),
-    )
-    .unwrap_err();
-    assert!(err.contains("exited immediately"), "{err}");
-    let args = common::echo_args(&exe);
-    assert!(args.contains("--config\nnpu.json"), "{args}");
+    );
+    // Wait for the fake to record its args (it writes them before exiting).
+    let mut args = String::new();
+    for _ in 0..50 {
+        args = common::echo_args(&exe);
+        if !args.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(args.contains("--config\nnpu.json"), "args: {args}");
 }
 
 #[test]
