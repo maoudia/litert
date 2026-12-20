@@ -35,15 +35,14 @@ pub struct ServerCmds {
 }
 
 impl ServerCmds {
-    /// Live instance from the real environment: HOME (or USERPROFILE on
-    /// Windows) else cwd; `LMKIT_STATE_DIR` respected via lmkit_core.
+    /// Live instance from the real environment: HOME else USERPROFILE else
+    /// cwd (same home resolution as `supervisor::state_dir`, so the state
+    /// dir and the binary resolution chain agree); `LMKIT_STATE_DIR`
+    /// respected via lmkit_core.
     pub fn live() -> Result<Self, String> {
-        #[cfg(windows)]
-        let home_var = "USERPROFILE";
-        #[cfg(not(windows))]
-        let home_var = "HOME";
         let cwd = std::env::current_dir().unwrap_or_default();
-        let home = std::env::var_os(home_var)
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
             .unwrap_or_else(|| cwd.clone());
         Ok(Self {
@@ -54,34 +53,12 @@ impl ServerCmds {
         })
     }
 
-    /// Config, effective binary and pid in one shot.
-    pub fn status(&self) -> Result<ServerStatus, String> {
+    /// Config + binary resolution in one pass — (binary, source, host,
+    /// port), config fallbacks applied — so `status` and `start` cannot
+    /// disagree about what the server will run.
+    fn effective(&self) -> Result<(String, BinarySource, String, u16), String> {
         let cfg = config::load(&config::path(&self.state_dir))?;
         let (binary, binary_source) = supervisor::resolve_binary_detailed(
-            None,
-            self.bin_env.as_deref(),
-            cfg.binary.as_deref(),
-            &self.home,
-            &self.cwd,
-        );
-        let pid = supervisor::status(&self.state_dir)?;
-        Ok(ServerStatus {
-            running: pid.is_some(),
-            pid,
-            host: cfg
-                .host
-                .unwrap_or_else(|| supervisor::DEFAULT_HOST.to_string()),
-            port: cfg.port.unwrap_or(supervisor::DEFAULT_PORT),
-            binary,
-            binary_source,
-        })
-    }
-
-    /// Start the resolved binary; `wait` polls `/v1/models` for at most that
-    /// long before returning the pid.
-    pub fn start(&self, wait: Option<Duration>) -> Result<u32, String> {
-        let cfg = config::load(&config::path(&self.state_dir))?;
-        let (binary, _) = supervisor::resolve_binary_detailed(
             None,
             self.bin_env.as_deref(),
             cfg.binary.as_deref(),
@@ -91,12 +68,34 @@ impl ServerCmds {
         let host = cfg
             .host
             .unwrap_or_else(|| supervisor::DEFAULT_HOST.to_string());
+        let port = cfg.port.unwrap_or(supervisor::DEFAULT_PORT);
+        Ok((binary, binary_source, host, port))
+    }
+
+    /// Config, effective binary and pid in one shot.
+    pub fn status(&self) -> Result<ServerStatus, String> {
+        let (binary, binary_source, host, port) = self.effective()?;
+        let pid = supervisor::status(&self.state_dir)?;
+        Ok(ServerStatus {
+            running: pid.is_some(),
+            pid,
+            host,
+            port,
+            binary,
+            binary_source,
+        })
+    }
+
+    /// Start the resolved binary; `wait` polls `/v1/models` for at most that
+    /// long before returning the pid.
+    pub fn start(&self, wait: Option<Duration>) -> Result<u32, String> {
+        let (binary, _, host, port) = self.effective()?;
         supervisor::start(
             Some(&binary),
             None,
             None,
             &host,
-            cfg.port.unwrap_or(supervisor::DEFAULT_PORT),
+            port,
             wait,
             &self.state_dir,
         )
