@@ -54,7 +54,7 @@ run = "cargo test"
 
 [tasks.coverage]
 description = "Coverage gate: 100% functions, >= 99% lines (see README)"
-run = "cargo llvm-cov --fail-under-functions 100 --fail-under-lines 99 --ignore-filename-regex test_io"
+run = "cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-under-lines 99 --ignore-filename-regex test_io"
 
 [tasks.studio]
 description = "Run the LMKit Studio desktop app in dev mode"
