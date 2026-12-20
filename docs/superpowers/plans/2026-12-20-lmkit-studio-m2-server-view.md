@@ -77,8 +77,16 @@ Builder ruling Q1: explicit path > `$LITERT_LM_BIN` > `config.toml` `binary` key
   ```rust
   #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
   #[serde(rename_all = "lowercase")]
-  pub enum BinarySource { Explicit, Env, ConfigFile, Install, Path }
+  pub enum BinarySource {
+      Explicit,   // Settings override (M4 wires this; today: nothing sets it)
+      Env,        // $LITERT_LM_BIN
+      #[serde(rename = "config")] // wire contract pins "config", not "configfile"
+      ConfigFile, // config.toml `binary` key
+      Install,    // a common install location that exists
+      Path,       // bare `litert-lm`, resolved on PATH at spawn time
+  }
   // impl std::fmt::Display for BinarySource — see step 3 for exact strings.
+  // A serde test pins all 5 wire strings: explicit/env/config/install/path.
 
   pub fn resolve_binary_detailed(
       explicit: Option<&str>,
@@ -124,41 +132,38 @@ fn resolution_chain_order_and_sources() {
 
 #[test]
 fn install_locations_are_checked_in_order() {
+    // Platform-aware so the same test runs on all 3 OSes and covers both
+    // cfg branches across the CI matrix (exe suffix + venv dir name).
+    #[cfg(windows)]
+    let (exe, venv_dir) = ("litert-lm.exe", "Scripts");
+    #[cfg(not(windows))]
+    let (exe, venv_dir) = ("litert-lm", "bin");
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let cwd = tmp.path().join("cwd");
     std::fs::create_dir_all(home.join(".local/bin")).unwrap();
-    std::fs::create_dir_all(cwd.join(".venv/bin")).unwrap();
-    std::fs::write(home.join(".local/bin/litert-lm"), b"").unwrap();
-    std::fs::write(cwd.join(".venv/bin/litert-lm"), b"").unwrap();
+    std::fs::create_dir_all(cwd.join(".venv").join(venv_dir)).unwrap();
+    std::fs::write(home.join(".local/bin").join(exe), b"").unwrap();
+    std::fs::write(cwd.join(".venv").join(venv_dir).join(exe), b"").unwrap();
     // pipx location wins (first in chain)
     assert_eq!(
         resolve_binary_detailed(None, None, None, &home, &cwd),
-        (home.join(".local/bin/litert-lm").display().to_string(), BinarySource::Install)
+        (home.join(".local/bin").join(exe).display().to_string(), BinarySource::Install)
     );
     // remove pipx one; cwd/.venv wins next
-    std::fs::remove_file(home.join(".local/bin/litert-lm")).unwrap();
+    std::fs::remove_file(home.join(".local/bin").join(exe)).unwrap();
     assert_eq!(
         resolve_binary_detailed(None, None, None, &home, &cwd),
-        (cwd.join(".venv/bin/litert-lm").display().to_string(), BinarySource::Install)
+        (cwd.join(".venv").join(venv_dir).join(exe).display().to_string(), BinarySource::Install)
     );
     // remove it too; ~/.venv is the third candidate
-    std::fs::remove_file(cwd.join(".venv/bin/litert-lm")).unwrap();
-    std::fs::create_dir_all(home.join(".venv/bin")).unwrap();
-    std::fs::write(home.join(".venv/bin/litert-lm"), b"").unwrap();
+    std::fs::remove_file(cwd.join(".venv").join(venv_dir).join(exe)).unwrap();
+    std::fs::create_dir_all(home.join(".venv").join(venv_dir)).unwrap();
+    std::fs::write(home.join(".venv").join(venv_dir).join(exe), b"").unwrap();
     assert_eq!(
         resolve_binary_detailed(None, None, None, &home, &cwd),
-        (home.join(".venv/bin/litert-lm").display().to_string(), BinarySource::Install)
+        (home.join(".venv").join(venv_dir).join(exe).display().to_string(), BinarySource::Install)
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn install_locations_unix_suffix() {
-    // covered by the order test above on unix (bin/ layout); this pins the
-    // platform naming helper on both OSes:
-    // unix: "<home>/.local/bin/litert-lm", cwd ".venv/bin/litert-lm", home ".venv/bin/litert-lm"
-    // windows: "<home>/.local/bin/litert-lm.exe", cwd ".venv/Scripts/litert-lm.exe", home ".venv/Scripts/litert-lm.exe"
 }
 
 #[test]
@@ -232,6 +237,11 @@ impl std::fmt::Display for BinarySource {
 ///
 /// Note: the CLI keeps using the 2-arg `resolve_binary` (frozen behavior,
 /// M1 anti-goal); this chain is for the studio until the CLI adopts it.
+///
+/// The exe suffix ("" unix / ".exe" windows) and venv dir ("bin" unix /
+/// "Scripts" windows) are chosen with inline `#[cfg]` expressions inside
+/// this function — no separate helper — so per-OS function coverage stays
+/// at 100% (each OS only compiles its own branch).
 pub fn resolve_binary_detailed(
     explicit: Option<&str>,
     bin_env: Option<&str>,
@@ -398,8 +408,11 @@ Tests (exact names + assertions):
 }
 
 #[test] fn start_names_binary_when_spawn_fails() {
-    // bin_env=None, empty home/cwd, no litert-lm on PATH in the test env:
-    // Err containing "cannot start `litert-lm`"
+    // Determinism rule: no test may depend on PATH contents. Use
+    // bin_env=Some("/definitely/not/here/litert-lm") (nonexistent absolute
+    // path): start must return Err containing "cannot start" and that path.
+    // The PATH-fallback name itself is pinned by status_when_never_started
+    // (binary == "litert-lm") and by Task 1's resolver tests.
 }
 
 #[test] fn status_reports_config_binary_and_source() {
@@ -438,9 +451,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use lmkit_core::{config, supervisor};
-use supervisor::BinarySource; // re-exported for tests/frontend contract
 
-pub use supervisor::BinarySource as _; // hmm — see note below
+pub use lmkit_core::supervisor::BinarySource;
 
 pub struct ServerCmds { pub state_dir: PathBuf, pub bin_env: Option<String>, pub home: PathBuf, pub cwd: PathBuf }
 
@@ -484,10 +496,10 @@ pub struct ServerStatus {
 #[tauri::command] pub fn server_status() -> Result<ServerStatus, String> { ServerCmds::live()?.status() }
 #[tauri::command] pub fn server_start() -> Result<u32, String> { ServerCmds::live()?.start(Some(supervisor::READY_TIMEOUT)) }
 #[tauri::command] pub fn server_stop() -> Result<bool, String> { ServerCmds::live()?.stop() }
-#[tauri::command] pub fn server_logs(lines: Option<usize>) -> Result<usize_placeholder, String> { /* unwrap_or(200) */ }
+#[tauri::command] pub fn server_logs(lines: Option<usize>) -> Result<String, String> { ServerCmds::live()?.logs_tail(lines.unwrap_or(200)) }
 ```
 
-Note: `BinarySource` must be re-exported from the studio lib (`pub use lmkit_core::supervisor::BinarySource;`) so the integration test and the frontend contract reference one type. The `server_logs` wrapper returns `Result<String, String>` (the comment placeholder above is not part of the signature).
+Note: `BinarySource` is re-exported from the studio lib (`pub use lmkit_core::supervisor::BinarySource;`) so the integration test and the frontend contract reference one type.
 
 - [ ] **Step 5: Run tests to verify they pass**
 
@@ -566,6 +578,9 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 export default defineConfig({
   plugins: [svelte()],
   clearScreen: false,
+  // tauri.conf.json expects frontendDist "web/dist"; vite's default outDir
+  // ("dist") would not match.
+  build: { outDir: "web/dist" },
   server: { port: 1420, strictPort: true },
 });
 ```
