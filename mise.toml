@@ -1,23 +1,54 @@
+# Dev environment: `mise trust && mise install && mise run setup`.
+# Everything the project needs — toolchain, the litert-lm venv, and the
+# coverage tool — installs through mise on macOS, Linux, and Windows.
+
 [tools]
 rust = "stable"
 python = "3.12"
+"cargo:cargo-llvm-cov" = "latest"
 
 [env]
-LITERT_LM_BIN = "{{config_root}}/.venv/bin/litert-lm"
+# Inside the repo, point litert-cli at the venv's litert-lm
+# (Windows keeps console scripts in .venv\Scripts).
+LITERT_LM_BIN = "{{config_root}}/.venv/{{ 'Scripts/litert-lm.exe' if os_family() == 'windows' else 'bin/litert-lm' }}"
 
 [tasks.setup]
 description = "Create .venv and install litert-lm"
-run = """
-python -m venv .venv
-.venv/bin/pip install --upgrade pip
-.venv/bin/pip install litert-lm
-"""
+run = [
+    "python -m venv .venv",
+    ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install --upgrade pip",
+    ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install litert-lm",
+]
 
-[tasks.setup-npu]
-description = "Add nightly + Apple CoreAI backend for the NPU (macOS only)"
-run = ".venv/bin/pip install litert-lm-nightly litert-lm-api-nightly litert-lm-builder-nightly ai-edge-litert-sdk-apple-coreai-nightly"
+[tasks.setup-apple]
+description = "Apple Neural Engine (CoreAI) backend — macOS"
+run = ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install litert-lm-nightly litert-lm-api-nightly litert-lm-builder-nightly ai-edge-litert-sdk-apple-coreai-nightly"
+
+[tasks.setup-nvidia]
+description = "NVIDIA TensorRT RTX backend — Linux x86_64 / Windows 11, RTX 30+"
+run = ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install --upgrade litert-lm-nightly ai-edge-litert-sdk-nvidia-nightly"
+
+[tasks.setup-intel]
+description = "Intel OpenVINO (NPU) backend — Intel Core Ultra Series 3"
+run = ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install --upgrade litert-lm[intel]"
 
 [tasks.serve]
 description = "Run the LiteRT-LM server in the foreground"
-run = ".venv/bin/litert-lm serve --host 127.0.0.1 --port 9379"
+run = ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/litert-lm serve --host 127.0.0.1 --port 9379"
 depends = ["setup"]
+
+[tasks.fmt]
+description = "Format the code"
+run = "cargo fmt"
+
+[tasks.clippy]
+description = "Lint (warnings are errors)"
+run = "cargo clippy --all-targets -- -D warnings"
+
+[tasks.test]
+description = "Run the tests"
+run = "cargo test"
+
+[tasks.coverage]
+description = "Coverage gate: 100% functions, >= 99% lines (see README)"
+run = "cargo llvm-cov --fail-under-functions 100 --fail-under-lines 99 --ignore-filename-regex test_io"

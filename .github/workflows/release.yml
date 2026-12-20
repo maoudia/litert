@@ -18,6 +18,8 @@ jobs:
             os: macos-latest
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -25,11 +27,18 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
-      - run: cp target/${{ matrix.target }}/release/litert-cli litert-cli-${{ matrix.target }}
+      - name: Stage binary
+        shell: bash
+        run: |
+          exe=""
+          case "${{ matrix.target }}" in
+            *windows*) exe=".exe" ;;
+          esac
+          cp "target/${{ matrix.target }}/release/litert-cli$exe" "litert-cli-${{ matrix.target }}$exe"
       - uses: actions/upload-artifact@v4
         with:
           name: litert-cli-${{ matrix.target }}
-          path: litert-cli-${{ matrix.target }}
+          path: litert-cli-${{ matrix.target }}*
 
   release:
     needs: build

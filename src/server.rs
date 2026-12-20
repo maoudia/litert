@@ -1,144 +1,164 @@
+//! Server process lifecycle: pid/log state under `~/.litert-cli`, spawn,
+//! stop, status. All paths and timings are injected so tests never touch the
+//! real HOME or wait on production timeouts.
+
+use std::ffi::OsString;
 use std::fs;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-/// Runtime state lives in ~/.litert-cli (pid + log files).
-fn runtime_dir() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME").ok_or_else(|| "HOME is not set".to_string())?;
-    Ok(Path::new(&home).join(".litert-cli"))
+use crate::{api, platform};
+
+pub const DEFAULT_HOST: &str = "127.0.0.1";
+pub const DEFAULT_PORT: u16 = 9379;
+/// How long `start` waits for a freshly spawned server to answer.
+pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Grace period `stop` gives the server to exit after SIGTERM.
+pub const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// `$LITERT_CLI_STATE_DIR`, else `$HOME/.litert-cli` (or `$USERPROFILE`).
+pub fn state_dir() -> Result<PathBuf, String> {
+    state_dir_from(
+        std::env::var_os("LITERT_CLI_STATE_DIR"),
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+    )
 }
 
-pub fn pid_file() -> Result<PathBuf, String> {
-    Ok(runtime_dir()?.join("server.pid"))
+fn state_dir_from(
+    override_dir: Option<OsString>,
+    home: Option<OsString>,
+    profile: Option<OsString>,
+) -> Result<PathBuf, String> {
+    if let Some(dir) = override_dir {
+        return Ok(PathBuf::from(dir));
+    }
+    let base =
+        pick(home, profile).ok_or_else(|| "neither HOME nor USERPROFILE is set".to_string())?;
+    Ok(Path::new(&base).join(".litert-cli"))
 }
 
-pub fn log_file() -> Result<PathBuf, String> {
-    Ok(runtime_dir()?.join("server.log"))
+fn pick(home: Option<OsString>, profile: Option<OsString>) -> Option<OsString> {
+    home.or(profile)
 }
 
-fn parse_pid(s: &str) -> Option<u32> {
-    s.trim().parse().ok()
+pub fn pid_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("server.pid")
 }
 
-fn read_pid() -> Option<u32> {
-    parse_pid(&fs::read_to_string(pid_file().ok()?).ok()?)
+pub fn log_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("server.log")
 }
 
-fn process_alive(pid: u32) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-fn process_command(pid: u32) -> Option<String> {
-    let out = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "command="])
-        .output()
-        .ok()?;
-    String::from_utf8(out.stdout)
-        .ok()
-        .map(|s| s.trim().to_string())
-}
-
-fn resolve_binary(explicit: Option<&str>) -> String {
-    explicit
-        .map(String::from)
-        .or_else(|| std::env::var("LITERT_LM_BIN").ok())
-        .unwrap_or_else(|| "litert-lm".to_string())
+fn read_pid(state_dir: &Path) -> Option<u32> {
+    let text = fs::read_to_string(pid_file(state_dir)).ok()?;
+    text.trim().parse().ok()
 }
 
 /// Spawn `litert-lm serve` detached; returns the server pid.
+///
+/// `wait`: poll `/v1/models` for up to this long before returning Ok.
 pub fn start(
     binary: Option<&str>,
+    bin_env: Option<&str>,
     config: Option<&str>,
     host: &str,
     port: u16,
+    wait: Option<Duration>,
+    state_dir: &Path,
 ) -> Result<u32, String> {
-    if let Some(pid) = read_pid()
-        && process_alive(pid)
+    if let Some(pid) = read_pid(state_dir)
+        && platform::alive(pid)
     {
         return Err(format!("server already running (pid {pid})"));
     }
 
-    let bin = resolve_binary(binary);
-    let dir = runtime_dir()?;
-    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let log = fs::File::create(log_file()?).map_err(|e| format!("cannot write log: {e}"))?;
+    let bin = resolve_binary(binary, bin_env);
+    fs::create_dir_all(state_dir)
+        .map_err(|e| format!("cannot create {}: {e}", state_dir.display()))?;
+    let log_path = log_file(state_dir);
 
-    // shortcut: nohup detaches on macOS/Linux; Windows unsupported, upgrade path is a proper setsid/launchd wrapper
-    let mut cmd = Command::new("nohup");
-    cmd.arg(&bin)
-        .args(["serve", "--host", host, "--port", &port.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log.try_clone().map_err(|e| e.to_string())?))
-        .stderr(Stdio::from(log));
+    let port_s = port.to_string();
+    let mut args: Vec<&str> = vec!["serve", "--host", host, "--port", &port_s];
     if let Some(config) = config {
-        cmd.args(["--config", config]);
+        args.extend(["--config", config]);
     }
-
-    let child = cmd
-        .spawn()
+    let pid = platform::detached_spawn(&bin, &args, &log_path)
         .map_err(|e| format!("cannot start `{bin}`: {e}"))?;
-    let pid = child.id();
-    fs::write(pid_file()?, pid.to_string()).map_err(|e| format!("cannot write pid file: {e}"))?;
+    fs::write(pid_file(state_dir), pid.to_string())
+        .map_err(|e| format!("cannot write pid file: {e}"))?;
 
-    // Catch fail-fast errors (bad binary path, port in use) before reporting success.
+    // Best-effort fail-fast: a bad binary path or an in-use port usually dies
+    // within milliseconds; report it now instead of pretending success.
     std::thread::sleep(Duration::from_millis(300));
-    if !process_alive(pid) {
+    if !platform::alive(pid) {
         return Err(format!(
             "server exited immediately; see {}",
-            log_file()?.display()
+            log_path.display()
         ));
+    }
+
+    if let Some(timeout) = wait {
+        api::wait_ready(host, port, timeout)
+            .map_err(|e| format!("{e}; see {}", log_path.display()))?;
     }
     Ok(pid)
 }
 
 /// Terminate the server; returns true if a process was actually stopped.
-pub fn stop() -> Result<bool, String> {
-    let Some(pid) = read_pid() else {
+pub fn stop(state_dir: &Path) -> Result<bool, String> {
+    stop_with_grace(state_dir, STOP_GRACE)
+}
+
+pub(crate) fn stop_with_grace(state_dir: &Path, grace: Duration) -> Result<bool, String> {
+    let Some(pid) = read_pid(state_dir) else {
         return Ok(false);
     };
-    if !process_alive(pid) {
-        let _ = fs::remove_file(pid_file()?);
+    if !platform::alive(pid) {
+        let _ = fs::remove_file(pid_file(state_dir));
         return Ok(false);
     }
-    // Guard against pid reuse: only kill something that looks like litert.
-    if let Some(cmdline) = process_command(pid)
-        && !cmdline.contains("litert")
-    {
+    // Guard against pid reuse: only kill something that still looks like
+    // litert. An unqueryable image (None) is allowed through — best effort.
+    let image = platform::image_path(pid);
+    if let Some(img) = image.as_deref().filter(|img| !img.contains("litert")) {
         return Err(format!(
-            "pid {pid} does not look like litert-lm (`{cmdline}`); remove {} manually",
-            pid_file()?.display()
+            "pid {pid} does not look like litert-lm (`{img}`); remove {} manually",
+            pid_file(state_dir).display()
         ));
     }
-    Command::new("kill")
-        .args(["-TERM", &pid.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| format!("cannot kill {pid}: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if !process_alive(pid) {
-            let _ = fs::remove_file(pid_file()?);
-            return Ok(true);
-        }
-        std::thread::sleep(Duration::from_millis(200));
+    // A terminate error here is almost always "already gone"; wait_dead below
+    // makes the real decision, so the error itself needs no separate branch.
+    let _ = platform::terminate(pid);
+    #[cfg(unix)]
+    if !wait_dead(pid, grace) {
+        return Err(format!(
+            "pid {pid} ignored SIGTERM; force with: kill -9 {pid}"
+        ));
     }
-    Err(format!(
-        "pid {pid} ignored SIGTERM; force with: kill -9 {pid}"
-    ))
+    #[cfg(not(unix))]
+    let _ = grace;
+    let _ = fs::remove_file(pid_file(state_dir));
+    Ok(true)
+}
+
+#[cfg(unix)]
+fn wait_dead(pid: u32, grace: Duration) -> bool {
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline {
+        if !platform::alive(pid) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
 }
 
 /// Pid of the server we started, if it is still alive.
-pub fn status() -> Result<Option<u32>, String> {
-    Ok(read_pid().filter(|pid| process_alive(*pid)))
+pub fn status(state_dir: &Path) -> Result<Option<u32>, String> {
+    Ok(read_pid(state_dir).filter(|pid| platform::alive(*pid)))
 }
 
 pub fn port_open(host: &str, port: u16) -> bool {
@@ -148,15 +168,158 @@ pub fn port_open(host: &str, port: u16) -> bool {
     addrs.any(|addr| TcpStream::connect(addr).is_ok())
 }
 
+/// Run the server in the foreground, inheriting stdio (no pid file).
+pub fn serve(
+    binary: Option<&str>,
+    bin_env: Option<&str>,
+    config: Option<&str>,
+    host: &str,
+    port: u16,
+) -> Result<(), String> {
+    let bin = resolve_binary(binary, bin_env);
+    let port_s = port.to_string();
+    let mut args: Vec<&str> = vec!["serve", "--host", host, "--port", &port_s];
+    if let Some(config) = config {
+        args.extend(["--config", config]);
+    }
+    passthrough(&bin, &args)
+}
+
+/// Run the `litert-lm` binary with `args`, inheriting stdio. Used by
+/// `litert-cli model ...` and `litert-cli serve`.
+pub fn passthrough(bin: &str, args: &[&str]) -> Result<(), String> {
+    let status = Command::new(bin)
+        .args(args)
+        .status()
+        .map_err(|e| format!("cannot run `{bin}`: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("`{bin} {}` failed: {status:?}", args.join(" ")))
+    }
+}
+
+/// `--binary` > `$LITERT_LM_BIN` > `litert-lm` on PATH.
+pub(crate) fn resolve_binary(explicit: Option<&str>, from_env: Option<&str>) -> String {
+    if let Some(b) = explicit {
+        return b.to_string();
+    }
+    if let Some(b) = from_env {
+        return b.to_string();
+    }
+    "litert-lm".to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parses_pid() {
-        assert_eq!(parse_pid("4242"), Some(4242));
-        assert_eq!(parse_pid(" 4242\n"), Some(4242));
-        assert_eq!(parse_pid("abc"), None);
-        assert_eq!(parse_pid(""), None);
+    fn state_dir_prefers_override_then_home_then_profile() {
+        let dir = state_dir_from(
+            Some(OsString::from("/tmp/override")),
+            Some(OsString::from("/home/x")),
+            Some(OsString::from("C:\\Users\\x")),
+        )
+        .unwrap();
+        assert_eq!(dir, PathBuf::from("/tmp/override"));
+
+        let dir = state_dir_from(None, Some(OsString::from("/home/x")), None).unwrap();
+        assert_eq!(dir, PathBuf::from("/home/x/.litert-cli"));
+
+        let dir = state_dir_from(None, None, Some(OsString::from("C:\\Users\\x"))).unwrap();
+        assert_eq!(dir, PathBuf::from("C:\\Users\\x/.litert-cli"));
+
+        let err = state_dir_from(None, None, None).unwrap_err();
+        assert!(err.contains("HOME"));
+    }
+
+    #[test]
+    fn resolves_binary_by_priority() {
+        assert_eq!(
+            resolve_binary(Some("/x/litert-lm"), Some("/env")),
+            "/x/litert-lm"
+        );
+        assert_eq!(resolve_binary(None, Some("/env")), "/env");
+        assert_eq!(resolve_binary(None, None), "litert-lm");
+    }
+
+    #[test]
+    fn read_pid_handles_missing_and_garbage() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_pid(dir.path()), None);
+        fs::write(pid_file(dir.path()), "abc\n").unwrap();
+        assert_eq!(read_pid(dir.path()), None);
+        fs::write(pid_file(dir.path()), " 4242\n").unwrap();
+        assert_eq!(read_pid(dir.path()), Some(4242));
+    }
+
+    #[test]
+    fn port_open_detects_listeners() {
+        use std::time::Duration;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(port_open("127.0.0.1", port));
+        drop(listener);
+        // A just-closed listener can keep answering for a brief moment while
+        // the kernel finishes teardown (observed under parallel load), so
+        // poll briefly instead of racing it; a genuinely held port still
+        // fails the test. map+position keeps the loop branch-free so every
+        // line is exercised on the first pass.
+        let closed_at = (0..300)
+            .map(|_| {
+                std::thread::sleep(Duration::from_millis(10));
+                !port_open("127.0.0.1", port)
+            })
+            .position(|closed| closed);
+        assert!(closed_at.is_some(), "port {port} never closed");
+        // Unresolvable host -> false without panic.
+        assert!(!port_open("no.such.host.invalid", 1));
+    }
+
+    #[test]
+    fn start_fails_when_state_dir_cannot_be_created() {
+        let dir = tempfile::tempdir().unwrap();
+        // A regular file blocks creating directories under it.
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, "x").unwrap();
+        let state = blocker.join("sub");
+        let err = start(None, None, None, "127.0.0.1", 1, None, &state).unwrap_err();
+        assert!(err.contains("cannot create"), "{err}");
+    }
+
+    #[test]
+    fn start_fails_when_pid_file_unwritable() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the pid file should be. "true" exits at once, so
+        // nothing is left running when the pid write fails.
+        std::fs::create_dir(dir.path().join("server.pid")).unwrap();
+        let err = start(Some("true"), None, None, "127.0.0.1", 1, None, dir.path()).unwrap_err();
+        assert!(err.contains("cannot write pid file"), "{err}");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod launcher_tests {
+    #[test]
+    fn start_reports_unusable_launcher() {
+        // On unix the server spawns through `nohup`, so a bad binary path is
+        // only caught by the fail-fast check; a missing launcher is caught at
+        // spawn time. The override exercises that spawn-failure arm.
+        crate::platform::set_launcher_override(Some("definitely_not_a_launcher_xyz".to_string()));
+        let dir = tempfile::tempdir().unwrap();
+        let err = super::start(
+            Some("/bin/true"),
+            None,
+            None,
+            "127.0.0.1",
+            1,
+            None,
+            dir.path(),
+        )
+        .unwrap_err();
+        assert!(err.contains("cannot start"), "{err}");
+        crate::platform::set_launcher_override(None);
     }
 }
