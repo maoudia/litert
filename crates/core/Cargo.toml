@@ -1,0 +1,22 @@
+[package]
+name = "litert-core"
+version = "0.2.0"
+edition = "2024"
+description = "UI-agnostic core for litert-cli and litert-studio: domain logic, config, logs, OpenAI client, process supervisor"
+license = "MIT"
+repository = "https://github.com/aoudiamoncef/litert-cli"
+
+[dependencies]
+ureq = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

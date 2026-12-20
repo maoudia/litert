@@ -1,7 +1,7 @@
 //! Model-resolution domain logic: which model a request targets and how the
 //! backend hint reaches the server. UI-agnostic; lives in the core later.
 
-use crate::api;
+use crate::openai;
 
 /// Flag > `$LITERT_LM_MODEL` > config.toml > the single registered model.
 pub fn resolve_model(
@@ -14,7 +14,7 @@ pub fn resolve_model(
     if let Some(m) = explicit.or(from_env).or(from_config) {
         return Ok(m.to_string());
     }
-    let ids = api::models(host, port)?;
+    let ids = openai::models(host, port)?;
     match pick_single(&ids) {
         Some(m) => Ok(m.to_string()),
         None if ids.is_empty() => Err("no model: nothing registered yet; import one with: \

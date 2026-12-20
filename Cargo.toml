@@ -1,30 +1,17 @@
-[package]
-name = "litert-cli"
-version = "0.2.0"
-edition = "2024"
-description = "Start, stop, monitor and chat with the LiteRT-LM server"
-license = "MIT"
-repository = "https://github.com/aoudiamoncef/litert-cli"
-readme = "README.md"
-keywords = ["litert", "llm", "cli", "openai"]
-categories = ["command-line-utilities"]
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/cli"]
 
-[dependencies]
+[workspace.dependencies]
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 ureq = { version = "3", features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
-
-[target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Threading",
 ] }
-
-[dev-dependencies]
 tempfile = "3"

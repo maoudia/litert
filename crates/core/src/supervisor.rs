@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crate::{api, platform};
+use crate::{openai, platform};
 
 pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 9379;
@@ -101,7 +101,7 @@ pub fn start(
     }
 
     if let Some(timeout) = wait {
-        api::wait_ready(host, port, timeout)
+        openai::wait_ready(host, port, timeout)
             .map_err(|e| format!("{e}; see {}", log_path.display()))?;
     }
     Ok(pid)
@@ -112,7 +112,7 @@ pub fn stop(state_dir: &Path) -> Result<bool, String> {
     stop_with_grace(state_dir, STOP_GRACE)
 }
 
-pub(crate) fn stop_with_grace(state_dir: &Path, grace: Duration) -> Result<bool, String> {
+pub fn stop_with_grace(state_dir: &Path, grace: Duration) -> Result<bool, String> {
     let Some(pid) = read_pid(state_dir) else {
         return Ok(false);
     };
@@ -200,7 +200,7 @@ pub fn passthrough(bin: &str, args: &[&str]) -> Result<(), String> {
 }
 
 /// `--binary` > `$LITERT_LM_BIN` > `litert-lm` on PATH.
-pub(crate) fn resolve_binary(explicit: Option<&str>, from_env: Option<&str>) -> String {
+pub fn resolve_binary(explicit: Option<&str>, from_env: Option<&str>) -> String {
     if let Some(b) = explicit {
         return b.to_string();
     }
