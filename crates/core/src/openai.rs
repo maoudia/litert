@@ -24,6 +24,22 @@ struct Message<'a> {
     content: &'a str,
 }
 
+/// Speaker of a conversation-history message. Deserializes from the
+/// studio's lowercase wire values (`"user"` / `"assistant"`).
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+/// One prior conversation turn, as received from the studio command wire.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct HistoryMsg {
+    pub role: Role,
+    pub content: String,
+}
+
 #[derive(Serialize)]
 struct EmbedRequest<'a> {
     model: &'a str,
@@ -36,6 +52,38 @@ fn build_messages<'a>(system: Option<&'a str>, prompt: &'a str) -> Vec<Message<'
         messages.push(Message {
             role: "system",
             content: system,
+        });
+    }
+    messages.push(Message {
+        role: "user",
+        content: prompt,
+    });
+    messages
+}
+
+/// Like `build_messages`, but resends prior conversation turns between the
+/// optional system prompt and the new prompt:
+/// `[system?, history..., user prompt]`.
+fn build_messages_with_history<'a>(
+    system: Option<&'a str>,
+    history: &'a [HistoryMsg],
+    prompt: &'a str,
+) -> Vec<Message<'a>> {
+    let mut messages = Vec::new();
+    if let Some(system) = system {
+        messages.push(Message {
+            role: "system",
+            content: system,
+        });
+    }
+    for msg in history {
+        let role = match msg.role {
+            Role::User => "user",
+            Role::Assistant => "assistant",
+        };
+        messages.push(Message {
+            role,
+            content: &msg.content,
         });
     }
     messages.push(Message {
@@ -89,6 +137,33 @@ pub fn chat_stream(
         .send_json(&ChatRequest {
             model,
             messages: build_messages(system, prompt),
+            max_tokens,
+            stream: Some(true),
+        })
+        .map_err(|e| format!("{e} (is the server running? try: lmkit start)"))?;
+    let mut reader = BufReader::new(response.into_body().into_reader());
+    sse_loop(&mut reader, out)
+}
+
+/// Like `chat_stream`, but resends prior conversation turns so the model
+/// keeps context. Writes each token to `out` as it arrives; same error
+/// contract as `chat_stream`.
+#[allow(clippy::too_many_arguments)]
+pub fn chat_stream_with_history(
+    host: &str,
+    port: u16,
+    model: &str,
+    history: &[HistoryMsg],
+    prompt: &str,
+    system: Option<&str>,
+    max_tokens: Option<u32>,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let url = format!("http://{host}:{port}/v1/chat/completions");
+    let response = ureq::post(&url)
+        .send_json(&ChatRequest {
+            model,
+            messages: build_messages_with_history(system, history, prompt),
             max_tokens,
             stream: Some(true),
         })
@@ -323,5 +398,155 @@ mod tests {
         let err = sse_loop(&mut stream.as_bytes(), &mut writer).unwrap_err();
         assert!(err.contains("failed to write output"));
         assert_eq!(writer.calls, 2);
+    }
+
+    #[test]
+    fn history_messages_serialize_in_order() {
+        // system first, then history (user/assistant alternating), then the
+        // new prompt — pinned as the serialized messages array.
+        let history = vec![
+            HistoryMsg {
+                role: Role::User,
+                content: "q1".into(),
+            },
+            HistoryMsg {
+                role: Role::Assistant,
+                content: "a1".into(),
+            },
+        ];
+        let messages = build_messages_with_history(Some("be brief"), &history, "q2");
+        let value = serde_json::to_value(messages).unwrap();
+        assert_eq!(value[0]["role"], "system");
+        assert_eq!(value[1]["role"], "user");
+        assert_eq!(value[1]["content"], "q1");
+        assert_eq!(value[2]["role"], "assistant");
+        assert_eq!(value[2]["content"], "a1");
+        assert_eq!(value[3]["role"], "user");
+        assert_eq!(value[3]["content"], "q2");
+        assert_eq!(value.as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn history_without_system_or_history_matches_plain_shape() {
+        let messages = build_messages_with_history(None, &[], "Hi");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].role, "user");
+    }
+
+    // The 100%-functions gate counts lmkit-core, and the CLI tests in the
+    // gate scope never call chat_stream_with_history (CLI is frozen) — so
+    // the CORE tests must exercise it directly. Mini SSE server (std only,
+    // test-only): bind 127.0.0.1:0, accept one connection, read the request,
+    // write a raw scripted HTTP response, exit the thread.
+
+    /// In-memory write sink for tests.
+    #[derive(Default)]
+    struct Collector(Vec<u8>);
+
+    impl Write for Collector {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// One-shot SSE server on an ephemeral port: accepts a single connection,
+    /// drains the request, and replies with one `data:` line per token
+    /// followed by `data: [DONE]`. The thread exits after serving once.
+    fn spawn_sse_server(tokens: &[&'static str]) -> (u16, std::thread::JoinHandle<()>) {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        const HEADER_SEP: &[u8] = b"\r\n\r\n";
+        // Copy into an owned Vec so the spawned thread can own it.
+        let tokens = tokens.to_vec();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("test SSE server accept failed");
+            // Drain the request: headers, then Content-Length bytes of body.
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end = loop {
+                if let Some(pos) = buf.windows(HEADER_SEP.len()).position(|w| w == HEADER_SEP) {
+                    break pos + HEADER_SEP.len();
+                }
+                let n = stream.read(&mut chunk).unwrap();
+                assert!(n > 0, "client closed before end of headers");
+                buf.extend_from_slice(&chunk[..n]);
+            };
+            let head = String::from_utf8_lossy(&buf[..header_end]);
+            let content_length: usize = head
+                .lines()
+                .filter_map(|line| line.split_once(':'))
+                .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, value)| value.trim().parse().ok())
+                .unwrap_or(0);
+            let mut body_len = buf.len() - header_end;
+            while body_len < content_length {
+                let n = stream.read(&mut chunk).unwrap();
+                assert!(n > 0, "client closed before end of body");
+                body_len += n;
+            }
+            let mut body = String::new();
+            for token in tokens {
+                body.push_str(&format!(
+                    "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{token}\"}}}}]}}\n"
+                ));
+            }
+            body.push_str("data: [DONE]\n");
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+            let _ = stream.flush();
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn chat_stream_with_history_writes_tokens() {
+        let (port, handle) = spawn_sse_server(&["Hel", "lo", "héllo🌍", "!"]);
+        let history = vec![
+            HistoryMsg {
+                role: Role::User,
+                content: "q1".into(),
+            },
+            HistoryMsg {
+                role: Role::Assistant,
+                content: "a1".into(),
+            },
+        ];
+        let mut out = Collector::default();
+        chat_stream_with_history(
+            "127.0.0.1",
+            port,
+            "m",
+            &history,
+            "q2",
+            Some("be brief"),
+            None,
+            &mut out,
+        )
+        .unwrap();
+        handle.join().unwrap();
+        // Order + UTF-8 intact end to end.
+        assert_eq!(String::from_utf8(out.0).unwrap(), "Hellohéllo🌍!");
+    }
+
+    #[test]
+    fn chat_stream_with_history_connection_refused_errors() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener); // guaranteed closed port
+        let mut out = Collector::default();
+        let err = chat_stream_with_history("127.0.0.1", port, "m", &[], "Hi", None, None, &mut out)
+            .unwrap_err();
+        assert!(err.contains("is the server running"));
     }
 }
