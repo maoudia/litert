@@ -12,9 +12,12 @@ pub fn terminate(pid: u32) -> Result<(), String> {
     imp::terminate(pid)
 }
 
-/// Executable path of the process, for the pid-reuse guard in `stop`.
-pub fn image_path(pid: u32) -> Option<String> {
-    imp::image_path(pid)
+/// Identity string for the pid-reuse guard in `stop`: the command line on
+/// unix (a server started through a shebang script runs under the
+/// interpreter, so the executable path is not enough), the executable path
+/// on Windows (console scripts are native exes named after the tool).
+pub fn process_identity(pid: u32) -> Option<String> {
+    imp::process_identity(pid)
 }
 
 /// Spawn `bin args...` detached from the terminal, logging to `log_path`.
@@ -81,30 +84,22 @@ mod imp {
         }
     }
 
-    /// macOS has no /proc; proc_pidpath (libproc) gives the executable path.
-    #[cfg(target_os = "macos")]
-    pub fn image_path(pid: u32) -> Option<String> {
-        let mut buf = [0u8; 4096];
-        // SAFETY: proc_pidpath writes at most buffersize bytes into buf.
-        let n = unsafe { proc_pidpath(pid as i32, buf.as_mut_ptr(), buf.len() as u32) };
-        if n <= 0 {
-            return None;
-        }
-        Some(String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+    /// `ps -o command=` shows the full argv, which is what identifies a
+    /// server started through a shebang script (its executable is the
+    /// interpreter, not the script).
+    pub fn process_identity(pid: u32) -> Option<String> {
+        command_line_with("ps", pid)
     }
 
-    #[cfg(target_os = "macos")]
-    #[link(name = "proc")]
-    unsafe extern "C" {
-        fn proc_pidpath(pid: i32, buffer: *mut u8, buffersize: u32) -> i32;
-    }
-
-    /// Linux: /proc/<pid>/exe is a symlink to the executable.
-    #[cfg(target_os = "linux")]
-    pub fn image_path(pid: u32) -> Option<String> {
-        std::fs::read_link(format!("/proc/{pid}/exe"))
-            .ok()
-            .map(|p| p.to_string_lossy().into_owned())
+    /// The command name is a parameter so tests can exercise the
+    /// spawn-failure arm with a command that cannot exist.
+    pub(super) fn command_line_with(cmd: &str, pid: u32) -> Option<String> {
+        let out = Command::new(cmd)
+            .args(["-p", &pid.to_string(), "-o", "command="])
+            .output()
+            .ok()?;
+        let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if line.is_empty() { None } else { Some(line) }
     }
 
     pub fn detached_spawn(bin: &str, args: &[&str], log_path: &Path) -> io::Result<u32> {
@@ -177,7 +172,7 @@ mod imp {
         }
     }
 
-    pub fn image_path(pid: u32) -> Option<String> {
+    pub fn process_identity(pid: u32) -> Option<String> {
         // SAFETY: handle from OpenProcess, closed below; QueryFullProcessImageNameW
         // writes at most buf.len() UTF-16 units.
         unsafe {
@@ -251,14 +246,21 @@ mod tests {
     fn live_process_is_alive_and_queryable() {
         let pid = std::process::id();
         assert!(alive(pid));
-        assert!(image_path(pid).is_some());
+        assert!(process_identity(pid).is_some());
     }
 
     #[test]
     fn dead_process_is_not_alive_and_cannot_be_killed() {
         let pid = dead_pid();
         assert!(!alive(pid));
-        assert!(image_path(pid).is_none());
+        assert!(process_identity(pid).is_none());
         assert!(terminate(pid).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_line_lookup_with_missing_tool_is_none() {
+        // Exercises the spawn-failure arm of the ps lookup.
+        assert!(super::imp::command_line_with("definitely_not_a_command", 1).is_none());
     }
 }

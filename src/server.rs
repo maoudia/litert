@@ -121,11 +121,11 @@ pub(crate) fn stop_with_grace(state_dir: &Path, grace: Duration) -> Result<bool,
         return Ok(false);
     }
     // Guard against pid reuse: only kill something that still looks like
-    // litert. An unqueryable image (None) is allowed through — best effort.
-    let image = platform::image_path(pid);
-    if let Some(img) = image.as_deref().filter(|img| !img.contains("litert")) {
+    // litert. An unqueryable identity (None) is allowed through — best effort.
+    let identity = platform::process_identity(pid);
+    if let Some(id) = identity.as_deref().filter(|id| !id.contains("litert")) {
         return Err(format!(
-            "pid {pid} does not look like litert-lm (`{img}`); remove {} manually",
+            "pid {pid} does not look like litert-lm (`{id}`); remove {} manually",
             pid_file(state_dir).display()
         ));
     }
