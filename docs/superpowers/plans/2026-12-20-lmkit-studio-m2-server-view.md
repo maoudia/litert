@@ -779,3 +779,8 @@ Append to `.superpowers/sdd/2026-12-20-litert-studio-m1-workspace-core/progress.
 3. **Type consistency:** `ServerStatus` fields, `ServerCmds` methods, command names (`server_status` etc.), vitest expectations (`{ lines: 200 }`), tauri.conf `frontendDist: "web/dist"` vs vite output — checked consistent.
 4. **Review Focus:** all 5 items have named tests in owning tasks (T2: 1,2,3,4; T3: 5).
 5. **Proportion:** plan ~ spec-sized; code blocks are contracts (signatures, tests, config), not transcripts.
+## Deferred to later milestones (from M2 execution + final review)
+
+- **M3:** fresh-clone papercut — `mise run test`/`clippy` (workspace-wide) fail before the frontend is built once (`generate_context!` needs `web/dist`); add README first-time note or a mise dependency. Streaming bridge: decide early whether `logs` becomes an event-stream command (poll-and-reread shows its limits with a chatty server); `effective()` tuple is the reuse point for chat/models commands. Parked observation: mac `cli_dispatch` echo-fake single-shot flake under heavy load (unreproducible: 6/6 clean, base-window hypothesis 0/800 in podman); stderr-hardened asserts capture text if it recurs — diagnose with evidence then.
+- **M4:** wire `svelte-check` (or a typecheck script) into frontend CI — `vite build` transpiles without typechecking.
+- **M5:** replace 32×32 placeholder icons (`crates/studio/icons/`) with real branding; harden `csp: null` in tauri.conf.json for bundled assets; single-instance plugin: focus existing window on second launch (currently no-op callback).
