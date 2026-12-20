@@ -12,6 +12,10 @@ struct ChatRequest<'a> {
     messages: Vec<Message<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_tokens: Option<u32>,
+    /// The server only streams when asked; without this it replies with a
+    /// plain JSON body and the SSE parser sees nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -56,6 +60,7 @@ pub fn chat(
             model,
             messages: build_messages(system, prompt),
             max_tokens,
+            stream: None,
         })
         .map_err(|e| format!("{e} (is the server running? try: litert-cli start)"))?
         .body_mut()
@@ -85,6 +90,7 @@ pub fn chat_stream(
             model,
             messages: build_messages(system, prompt),
             max_tokens,
+            stream: Some(true),
         })
         .map_err(|e| format!("{e} (is the server running? try: litert-cli start)"))?;
     let mut reader = BufReader::new(response.into_body().into_reader());
@@ -213,6 +219,7 @@ mod tests {
             model: "m.litertlm",
             messages: build_messages(Some("be brief"), "Hi"),
             max_tokens: None,
+            stream: None,
         };
         let value = serde_json::to_value(&req).unwrap();
         assert_eq!(value["model"], "m.litertlm");
@@ -220,6 +227,18 @@ mod tests {
         assert_eq!(value["messages"][1]["role"], "user");
         assert_eq!(value["messages"][1]["content"], "Hi");
         assert!(value.get("max_tokens").is_none());
+        assert!(value.get("stream").is_none());
+
+        // Streaming requests must ask for it explicitly.
+        let req = ChatRequest {
+            model: "m",
+            messages: build_messages(None, "Hi"),
+            max_tokens: Some(7),
+            stream: Some(true),
+        };
+        let value = serde_json::to_value(&req).unwrap();
+        assert_eq!(value["stream"], true);
+        assert_eq!(value["max_tokens"], 7);
     }
 
     #[test]

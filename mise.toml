@@ -23,14 +23,17 @@ run = [
 [tasks.setup-apple]
 description = "Apple Neural Engine (CoreAI) backend — macOS"
 run = ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install litert-lm-nightly litert-lm-api-nightly litert-lm-builder-nightly ai-edge-litert-sdk-apple-coreai-nightly"
+depends = ["setup"]
 
 [tasks.setup-nvidia]
 description = "NVIDIA TensorRT RTX backend — Linux x86_64 / Windows 11, RTX 30+"
 run = ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install --upgrade litert-lm-nightly ai-edge-litert-sdk-nvidia-nightly"
+depends = ["setup"]
 
 [tasks.setup-intel]
 description = "Intel OpenVINO (NPU) backend — Intel Core Ultra Series 3"
 run = ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install --upgrade litert-lm[intel]"
+depends = ["setup"]
 
 [tasks.serve]
 description = "Run the LiteRT-LM server in the foreground"

@@ -177,7 +177,17 @@ fn chat_passes_system_max_tokens_and_backend() {
 
 #[test]
 fn chat_streams_tokens() {
-    let server = MockServer::start(|_req| MockResponse::sse(&sse_body(&["He", "llo"])));
+    let rec = Recorder::new();
+    let stream_requests = Arc::clone(&rec.requests);
+    let server = MockServer::start(move |req: &MockRequest| {
+        // The server only streams when the request asks for it.
+        stream_requests.lock().unwrap().push(MockRequest {
+            method: req.method.clone(),
+            path: req.path.clone(),
+            body: req.body.clone(),
+        });
+        MockResponse::sse(&sse_body(&["He", "llo"]))
+    });
     let dir = tempfile::tempdir().unwrap();
     let (mut ctx, out, _err) = common::ctx(dir.path());
 
@@ -196,6 +206,10 @@ fn chat_streams_tokens() {
     );
     assert_eq!(code, std::process::ExitCode::SUCCESS);
     assert_eq!(out_str(&out).trim(), "Hello");
+
+    let requests = rec.take();
+    let body: serde_json::Value = serde_json::from_str(&requests[0].body).unwrap();
+    assert_eq!(body["stream"], true, "stream must be requested");
 }
 
 #[test]
