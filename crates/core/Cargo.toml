@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2024"
 description = "UI-agnostic core for litert-cli and litert-studio: domain logic, config, logs, OpenAI client, process supervisor"
 license = "MIT"
-repository = "https://github.com/aoudiamoncef/litert-cli"
+repository = "https://github.com/maoudia/litert-cli"
 
 [dependencies]
 ureq = { workspace = true }

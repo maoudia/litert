@@ -1,7 +1,7 @@
 # litert-cli
 
-[![CI](https://github.com/aoudiamoncef/litert-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/aoudiamoncef/litert-cli/actions/workflows/ci.yml)
-[![Release](https://github.com/aoudiamoncef/litert-cli/actions/workflows/release.yml/badge.svg)](https://github.com/aoudiamoncef/litert-cli/actions/workflows/release.yml)
+[![CI](https://github.com/maoudia/litert-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/maoudia/litert-cli/actions/workflows/ci.yml)
+[![Release](https://github.com/maoudia/litert-cli/actions/workflows/release.yml/badge.svg)](https://github.com/maoudia/litert-cli/actions/workflows/release.yml)
 
 Start, stop, monitor and chat with the [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM)
 server from one command — a tiny supervisor and OpenAI-compatible client for

@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2024"
 description = "Start, stop, monitor and chat with the LiteRT-LM server"
 license = "MIT"
-repository = "https://github.com/aoudiamoncef/litert-cli"
+repository = "https://github.com/maoudia/litert-cli"
 keywords = ["litert", "llm", "cli", "openai"]
 categories = ["command-line-utilities"]
 
