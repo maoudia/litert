@@ -133,8 +133,12 @@ impl ServerCmds {
 /// root; the re-export below keeps the flat `lmkit_studio::server_status`
 /// path for `generate_handler!`.
 pub mod commands {
-    use lmkit_core::supervisor;
+    use std::sync::Arc;
 
+    use lmkit_core::supervisor;
+    use tauri::Manager as _;
+
+    use super::chat::{ChatBridge, ChatCmds, ChatRequest, TauriEmitter};
     use super::{ServerCmds, ServerStatus};
 
     /// The Server view's status: running state, pid, effective host/port
@@ -161,20 +165,39 @@ pub mod commands {
     pub fn server_logs(lines: Option<usize>) -> Result<String, String> {
         ServerCmds::live()?.logs_tail(lines.unwrap_or(200))
     }
+
+    /// Start one chat turn: resolve host/port/model/system/max_tokens from
+    /// config/env, hand the turn to the managed bridge (which spawns the
+    /// streaming threads), and return the turn id the frontend filters
+    /// streamed events by. `Err` (e.g. the server is not running) surfaces
+    /// to the invoke caller; nothing was spawned then.
+    #[tauri::command]
+    pub fn chat_send(app: tauri::AppHandle, req: ChatRequest) -> Result<u32, String> {
+        let cmds = ChatCmds::live()?;
+        let turn_target = cmds.effective(None)?;
+        let emitter = Arc::new(TauriEmitter(app.clone()));
+        app.state::<ChatBridge>()
+            .spawn_turn(emitter, &turn_target, &req.prompt, &req.history)
+    }
 }
 
-pub use commands::{server_logs, server_start, server_status, server_stop};
+pub use commands::{chat_send, server_logs, server_start, server_status, server_stop};
 
-/// Run the desktop app: single instance, the four Server commands wired to
-/// the Tauri invoke handler, and the frontend embedded from `web/dist`.
+/// Run the desktop app: single instance, the managed chat bridge, the four
+/// Server commands and `chat_send` wired to the Tauri invoke handler, and
+/// the frontend embedded from `web/dist`.
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
+        // One bridge for the app's lifetime: its turn counter must keep
+        // increasing across sends so the frontend can tell turns apart.
+        .manage(ChatBridge::new())
         .invoke_handler(tauri::generate_handler![
             server_status,
             server_start,
             server_stop,
-            server_logs
+            server_logs,
+            chat_send
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
