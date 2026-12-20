@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, Write};
 
-use crate::api;
+use litert_core::openai;
 
 /// Read lines from `input`, send each as a chat turn, until EOF, `/exit`, or
 /// `/quit`. Per-turn server errors are printed and the session continues.
@@ -37,7 +37,7 @@ pub fn run(
         if line == "/exit" || line == "/quit" {
             break;
         }
-        let turn = api::send_turn(host, port, model, line, system, max_tokens, stream, out);
+        let turn = openai::send_turn(host, port, model, line, system, max_tokens, stream, out);
         if let Err(e) = turn {
             // Keep the session alive on per-turn errors.
             writeln!(out, "error: {e}").map_err(|e| format!("cannot write output: {e}"))?;

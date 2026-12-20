@@ -6,7 +6,7 @@ mod common;
 use std::process::Command;
 
 use common::{MockResponse, MockServer, fake_fail, fake_ignore_term, fake_sleep, out_str, run};
-use litert_cli::{platform, server};
+use litert_core::{platform, supervisor};
 
 fn free_port() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -78,7 +78,7 @@ fn server_stop_works_directly() {
     // The library-level `stop`, not just the dispatch path.
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
-    let pid = server::start(
+    let pid = supervisor::start(
         Some(fake_sleep_bin()),
         None,
         None,
@@ -88,8 +88,8 @@ fn server_stop_works_directly() {
         dir.path(),
     )
     .unwrap();
-    assert!(server::status(dir.path()).unwrap().is_some());
-    assert!(server::stop(dir.path()).unwrap());
+    assert!(supervisor::status(dir.path()).unwrap().is_some());
+    assert!(supervisor::stop(dir.path()).unwrap());
     assert!(!dir.path().join("server.pid").exists());
     let _ = pid;
 }
@@ -98,7 +98,7 @@ fn server_stop_works_directly() {
 fn start_twice_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
-    server::start(
+    supervisor::start(
         Some(fake_sleep_bin()),
         None,
         None,
@@ -108,7 +108,7 @@ fn start_twice_is_refused() {
         dir.path(),
     )
     .unwrap();
-    let err = server::start(
+    let err = supervisor::start(
         Some(fake_sleep_bin()),
         None,
         None,
@@ -119,14 +119,14 @@ fn start_twice_is_refused() {
     )
     .unwrap_err();
     assert!(err.contains("already running"), "{err}");
-    server::stop(dir.path()).unwrap();
+    supervisor::stop(dir.path()).unwrap();
 }
 
 #[test]
 fn start_with_missing_binary_fails() {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
-    let err = server::start(
+    let err = supervisor::start(
         Some("/nonexistent/litert-lm-xyz"),
         None,
         None,
@@ -151,7 +151,7 @@ fn start_with_immediately_dying_binary_fails() {
     // Warm the fake's first exec (a cold first exec of a fresh binary can
     // outlast the 300ms fail-fast window); the run below is what is timed.
     let _ = Command::new(fake_fail()).status();
-    let err = server::start(
+    let err = supervisor::start(
         Some(fake_fail().to_str().unwrap()),
         None,
         None,
@@ -170,7 +170,7 @@ fn start_with_unwritable_log_path_fails() {
     // A directory where the log file should be.
     std::fs::create_dir(dir.path().join("server.log")).unwrap();
     let port = free_port();
-    let err = server::start(
+    let err = supervisor::start(
         Some(fake_sleep_bin()),
         None,
         None,
@@ -252,7 +252,7 @@ fn start_passes_config_to_the_server() {
     // not asserted here — fail-fast detection is covered by
     // start_with_immediately_dying_binary_fails. The assertion is that
     // --config reached the server's argument list.
-    let _ = server::start(
+    let _ = supervisor::start(
         Some(exe.to_str().unwrap()),
         None,
         Some("npu.json"),
@@ -290,7 +290,7 @@ fn start_proceeds_when_pid_file_is_stale() {
     std::fs::write(dir.path().join("server.pid"), dead_pid.to_string()).unwrap();
 
     let port = free_port();
-    let pid = server::start(
+    let pid = supervisor::start(
         Some(fake_sleep_bin()),
         None,
         None,
@@ -308,7 +308,7 @@ fn start_proceeds_when_pid_file_is_stale() {
         .unwrap();
     assert_eq!(recorded, pid);
     assert_ne!(recorded, dead_pid);
-    server::stop(dir.path()).unwrap();
+    supervisor::stop(dir.path()).unwrap();
 }
 
 #[test]
@@ -326,9 +326,9 @@ fn status_reports_nothing_for_a_stale_pid_file() {
     child.wait().unwrap();
     std::fs::write(dir.path().join("server.pid"), dead_pid.to_string()).unwrap();
 
-    assert!(server::status(dir.path()).unwrap().is_none());
+    assert!(supervisor::status(dir.path()).unwrap().is_none());
     // And stop cleans the stale file up.
-    assert!(!server::stop(dir.path()).unwrap());
+    assert!(!supervisor::stop(dir.path()).unwrap());
     assert!(!dir.path().join("server.pid").exists());
 }
 
@@ -392,7 +392,7 @@ fn stop_refuses_a_pid_that_is_not_litert() {
 fn stop_reports_a_process_that_ignores_sigterm() {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
-    let pid = server::start(
+    let pid = supervisor::start(
         Some(fake_ignore_term().to_str().unwrap()),
         None,
         None,

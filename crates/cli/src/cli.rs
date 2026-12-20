@@ -12,8 +12,9 @@ use std::sync::atomic::AtomicBool;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
-use crate::domain::model::{resolve_model, with_backend};
-use crate::{api, config, logs, repl, server};
+use crate::repl;
+use litert_core::domain::model::{resolve_model, with_backend};
+use litert_core::{config, logs, openai, supervisor};
 
 /// The parts of the world the dispatcher touches: state dir, env-derived
 /// defaults, and the IO streams. Tests build this by hand.
@@ -38,7 +39,7 @@ pub struct Ctx {
 /// Build a [`Ctx`] from the real environment.
 pub fn ctx_from_env() -> Result<Ctx, String> {
     Ok(Ctx {
-        state_dir: server::state_dir()?,
+        state_dir: supervisor::state_dir()?,
         bin: std::env::var("LITERT_LM_BIN").ok(),
         model: std::env::var("LITERT_LM_MODEL").ok(),
         stdin: Box::new(std::io::BufReader::new(std::io::stdin())),
@@ -46,8 +47,8 @@ pub fn ctx_from_env() -> Result<Ctx, String> {
         out: Box::new(std::io::stdout()),
         err: Box::new(std::io::stderr()),
         interrupt: Arc::new(AtomicBool::new(false)),
-        ready_timeout: server::READY_TIMEOUT,
-        stop_grace: server::STOP_GRACE,
+        ready_timeout: supervisor::READY_TIMEOUT,
+        stop_grace: supervisor::STOP_GRACE,
     })
 }
 
@@ -250,10 +251,10 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
             let host = host
                 .as_deref()
                 .or(cfg.host.as_deref())
-                .unwrap_or(server::DEFAULT_HOST);
-            let port = port.or(cfg.port).unwrap_or(server::DEFAULT_PORT);
+                .unwrap_or(supervisor::DEFAULT_HOST);
+            let port = port.or(cfg.port).unwrap_or(supervisor::DEFAULT_PORT);
             let wait_timeout = wait.then_some(ctx.ready_timeout);
-            let pid = server::start(
+            let pid = supervisor::start(
                 binary.as_deref(),
                 ctx.bin.as_deref(),
                 config.as_deref(),
@@ -266,7 +267,7 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
             writeln!(
                 ctx.out,
                 "log: {}",
-                server::log_file(&ctx.state_dir).display()
+                supervisor::log_file(&ctx.state_dir).display()
             )?;
             if *wait {
                 writeln!(ctx.out, "ready at {host}:{port}")?;
@@ -274,7 +275,7 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
             Ok(())
         }
         Command::Stop => {
-            match server::stop_with_grace(&ctx.state_dir, ctx.stop_grace)? {
+            match supervisor::stop_with_grace(&ctx.state_dir, ctx.stop_grace)? {
                 true => writeln!(ctx.out, "stopped")?,
                 false => writeln!(ctx.out, "server was not running")?,
             }
@@ -285,12 +286,12 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
             let host = host
                 .as_deref()
                 .or(cfg.host.as_deref())
-                .unwrap_or(server::DEFAULT_HOST);
-            let port = port.or(cfg.port).unwrap_or(server::DEFAULT_PORT);
+                .unwrap_or(supervisor::DEFAULT_HOST);
+            let port = port.or(cfg.port).unwrap_or(supervisor::DEFAULT_PORT);
             let addr = format!("{host}:{port}");
-            match server::status(&ctx.state_dir)? {
+            match supervisor::status(&ctx.state_dir)? {
                 Some(pid) => writeln!(ctx.out, "server: running (pid {pid}) at {addr}")?,
-                None if server::port_open(host, port) => writeln!(
+                None if supervisor::port_open(host, port) => writeln!(
                     ctx.out,
                     "server: {addr} answering but no pid file (started outside litert-cli?)"
                 )?,
@@ -299,7 +300,7 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
                     return Ok(());
                 }
             }
-            if let Ok(ids) = api::models(host, port)
+            if let Ok(ids) = openai::models(host, port)
                 && !ids.is_empty()
             {
                 writeln!(ctx.out, "models:")?;
@@ -319,9 +320,9 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
             let host = host
                 .as_deref()
                 .or(cfg.host.as_deref())
-                .unwrap_or(server::DEFAULT_HOST);
-            let port = port.or(cfg.port).unwrap_or(server::DEFAULT_PORT);
-            server::serve(
+                .unwrap_or(supervisor::DEFAULT_HOST);
+            let port = port.or(cfg.port).unwrap_or(supervisor::DEFAULT_PORT);
+            supervisor::serve(
                 binary.as_deref(),
                 ctx.bin.as_deref(),
                 config.as_deref(),
@@ -344,8 +345,8 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
             let host = host
                 .as_deref()
                 .or(cfg.host.as_deref())
-                .unwrap_or(server::DEFAULT_HOST);
-            let port = port.or(cfg.port).unwrap_or(server::DEFAULT_PORT);
+                .unwrap_or(supervisor::DEFAULT_HOST);
+            let port = port.or(cfg.port).unwrap_or(supervisor::DEFAULT_PORT);
             let model_str = resolve_model(
                 model.as_deref(),
                 ctx.model.as_deref(),
@@ -373,7 +374,7 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
                 }
                 _ => {
                     let prompt = read_prompt(ctx, prompt.as_deref())?;
-                    api::send_turn(
+                    openai::send_turn(
                         host,
                         port,
                         &model_str,
@@ -397,8 +398,8 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
             let host = host
                 .as_deref()
                 .or(cfg.host.as_deref())
-                .unwrap_or(server::DEFAULT_HOST);
-            let port = port.or(cfg.port).unwrap_or(server::DEFAULT_PORT);
+                .unwrap_or(supervisor::DEFAULT_HOST);
+            let port = port.or(cfg.port).unwrap_or(supervisor::DEFAULT_PORT);
             let model_str = resolve_model(
                 model.as_deref(),
                 ctx.model.as_deref(),
@@ -408,12 +409,12 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
             )?;
             let model_str = with_backend(&model_str, backend.as_deref().or(cfg.backend.as_deref()));
             let text = read_prompt(ctx, input.as_deref())?;
-            let embedding = api::embed(host, port, &model_str, &text)?;
+            let embedding = openai::embed(host, port, &model_str, &text)?;
             writeln!(ctx.out, "{embedding}")?;
             Ok(())
         }
         Command::Logs { follow } => {
-            let path = server::log_file(&ctx.state_dir);
+            let path = supervisor::log_file(&ctx.state_dir);
             if *follow {
                 logs::follow(&path, &mut ctx.out, &ctx.interrupt)?;
             } else {
@@ -422,7 +423,7 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
             Ok(())
         }
         Command::Model { cmd } => {
-            let bin = server::resolve_binary(None, ctx.bin.as_deref());
+            let bin = supervisor::resolve_binary(None, ctx.bin.as_deref());
             let args: Vec<&str> = match cmd {
                 ModelCmd::List => vec!["list"],
                 ModelCmd::Import {
@@ -446,7 +447,7 @@ fn dispatch(ctx: &mut Ctx, cli: &Cli) -> Result<(), Box<dyn std::error::Error>> 
                 ModelCmd::Delete { id } => vec!["delete", id],
                 ModelCmd::Rename { old, new_id } => vec!["rename", old, new_id],
             };
-            server::passthrough(&bin, &args)?;
+            supervisor::passthrough(&bin, &args)?;
             Ok(())
         }
         Command::Completions { shell } => {
