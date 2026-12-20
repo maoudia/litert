@@ -1,10 +1,16 @@
 //! Thin OpenAI-compatible HTTP client for the LiteRT-LM server.
 
 use std::io::{BufRead, BufReader, Write};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
+
+/// Per-transport-read timeout for streaming chat requests. Model generation
+/// can pause between tokens; a generous per-read cap keeps a wedged server
+/// from hanging the stream forever without cutting off long generations.
+pub const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Serialize)]
 struct ChatRequest<'a> {
@@ -160,7 +166,16 @@ pub fn chat_stream_with_history(
     out: &mut dyn Write,
 ) -> Result<(), String> {
     let url = format!("http://{host}:{port}/v1/chat/completions");
-    let response = ureq::post(&url)
+    // Per-call agent applying STREAM_READ_TIMEOUT to each transport read.
+    // Only this history-streaming path carries the timeout; the CLI's
+    // `chat`/`chat_stream`/`serve` keep ureq's defaults (frozen behavior).
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .timeout_per_read(Some(STREAM_READ_TIMEOUT))
+            .build(),
+    );
+    let response = agent
+        .post(&url)
         .send_json(&ChatRequest {
             model,
             messages: build_messages_with_history(system, history, prompt),
@@ -281,6 +296,27 @@ pub fn wait_ready(host: &str, port: u16, timeout: Duration) -> Result<(), String
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// Like `supervisor::passthrough`, but captures stdout instead of inheriting
+/// stdio, so the caller gets the binary's output as a string. Spawn failure
+/// keeps `passthrough`'s contract; a non-zero exit reports the code and the
+/// trimmed stderr.
+pub fn passthrough_capture(bin: &str, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(bin)
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run `{bin}`: {e}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(format!(
+        "`{bin} {}` failed (code {}): {}",
+        args.join(" "),
+        output.status.code().unwrap_or(-1),
+        stderr.trim_end()
+    ))
 }
 
 #[cfg(test)]
@@ -454,9 +490,10 @@ mod tests {
     }
 
     /// One-shot SSE server on an ephemeral port: accepts a single connection,
-    /// drains the request, and replies with one `data:` line per token
-    /// followed by `data: [DONE]`. The thread exits after serving once.
-    fn spawn_sse_server(tokens: &[&'static str]) -> (u16, std::thread::JoinHandle<()>) {
+    /// drains the request (the join handle resolves to the captured request
+    /// body), and replies with one `data:` line per token followed by
+    /// `data: [DONE]`. The thread exits after serving once.
+    fn spawn_sse_server(tokens: &[&'static str]) -> (u16, std::thread::JoinHandle<String>) {
         use std::io::Read;
         use std::net::TcpListener;
 
@@ -485,10 +522,13 @@ mod tests {
                 .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
                 .and_then(|(_, value)| value.trim().parse().ok())
                 .unwrap_or(0);
+            let mut request = Vec::new();
             let mut body_len = buf.len() - header_end;
+            request.extend_from_slice(&buf[header_end..]);
             while body_len < content_length {
                 let n = stream.read(&mut chunk).unwrap();
                 assert!(n > 0, "client closed before end of body");
+                request.extend_from_slice(&chunk[..n]);
                 body_len += n;
             }
             let mut body = String::new();
@@ -505,6 +545,7 @@ mod tests {
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(body.as_bytes());
             let _ = stream.flush();
+            String::from_utf8_lossy(&request).into_owned()
         });
         (port, handle)
     }
@@ -534,9 +575,15 @@ mod tests {
             &mut out,
         )
         .unwrap();
-        handle.join().unwrap();
+        let request = handle.join().unwrap();
         // Order + UTF-8 intact end to end.
         assert_eq!(String::from_utf8(out.0).unwrap(), "Hellohéllo🌍!");
+        // History proven to ride the wire: the captured request body carries
+        // the prior turns and the new prompt.
+        assert!(request.contains("q1"));
+        assert!(request.contains("a1"));
+        assert!(request.contains("assistant"));
+        assert!(request.contains("q2"));
     }
 
     #[test]
@@ -548,5 +595,44 @@ mod tests {
         let err = chat_stream_with_history("127.0.0.1", port, "m", &[], "Hi", None, None, &mut out)
             .unwrap_err();
         assert!(err.contains("is the server running"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn passthrough_capture_returns_stdout() {
+        assert_eq!(
+            passthrough_capture("/bin/echo", &["hello"]).unwrap(),
+            "hello\n"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn passthrough_capture_returns_stdout() {
+        let out = passthrough_capture("cmd", &["/C", "echo", "hello"]).unwrap();
+        assert!(out.contains("hello"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn passthrough_capture_reports_failure() {
+        // /usr/bin/false, not /bin/false: macOS ships no /bin/false.
+        let err = passthrough_capture("/usr/bin/false", &[]).unwrap_err();
+        assert!(err.contains("failed (code 1)"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn passthrough_capture_reports_failure() {
+        let err = passthrough_capture("cmd", &["/C", "exit", "3"]).unwrap_err();
+        assert!(err.contains("failed (code 3)"));
+    }
+
+    #[test]
+    fn passthrough_capture_spawn_failure() {
+        // Nonexistent absolute path: same spawn-failure contract as
+        // supervisor::passthrough, on every platform.
+        let err = passthrough_capture("/definitely/not/a/real/binary", &[]).unwrap_err();
+        assert!(err.contains("cannot run"));
     }
 }
