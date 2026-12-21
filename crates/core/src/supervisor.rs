@@ -118,6 +118,15 @@ pub fn stop_with_grace(state_dir: &Path, grace: Duration) -> Result<bool, String
     let Some(pid) = read_pid(state_dir) else {
         return Ok(false);
     };
+    // kill(0) would signal the caller's ENTIRE process group, and 0 is
+    // never a real server pid: a corrupt pid file must error out before
+    // anything is signalled.
+    if pid == 0 {
+        return Err(format!(
+            "corrupt pid file {}: contains 0; remove it manually",
+            pid_file(state_dir).display()
+        ));
+    }
     if !platform::alive(pid) {
         let _ = fs::remove_file(pid_file(state_dir));
         return Ok(false);
@@ -517,6 +526,7 @@ mod tests {
 mod lifecycle_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
     use std::time::Duration;
 
     /// Write an executable `#!/bin/sh` script. The name must contain
@@ -598,6 +608,55 @@ mod lifecycle_tests {
         child.wait().unwrap();
     }
 
+    /// A pid file containing `0` must never reach `terminate`: kill(0,
+    /// SIGTERM) signals the caller's ENTIRE process group (the SIGTERM
+    /// cascade of Task 2). The scenario therefore never runs in this
+    /// process: the test re-executes itself in a child that owns its
+    /// process group (`setsid`), so even a regressed guard — or a
+    /// cargo-mutants inversion of it — kills only the child, and this test
+    /// fails cleanly on the child's death instead of taking the harness
+    /// down.
+    #[test]
+    fn stop_refuses_a_zero_pid_file() {
+        const CHILD_ENV: &str = "LMKIT_ZERO_PID_CHILD";
+        if std::env::var_os(CHILD_ENV).is_some() {
+            // Child: run the scenario for real.
+            let dir = tempfile::tempdir().unwrap();
+            fs::write(pid_file(dir.path()), "0\n").unwrap();
+            let err = stop(dir.path()).unwrap_err();
+            assert!(err.contains("corrupt pid file"), "{err}");
+            // Nothing was signalled and nothing was deleted: the corrupt
+            // file is the owner's to fix (same contract as the pid-reuse
+            // refusal).
+            assert!(pid_file(dir.path()).exists());
+            return;
+        }
+        // Parent: re-run this exact test in an isolated child. "1 passed"
+        // pins that the child actually ran the scenario (a filter typo
+        // would otherwise pass vacuously with 0 tests).
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.arg("lifecycle_tests::stop_refuses_a_zero_pid_file")
+            .env(CHILD_ENV, "1");
+        // SAFETY: the pre_exec closure only calls setsid(2), which is
+        // async-signal-safe; a failing setsid aborts the exec, so the child
+        // can never run unsessionised.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let out = cmd.output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "child must run the scenario and pass; status: {:?}\n{stdout}",
+            out.status
+        );
+    }
+
     #[test]
     fn stop_reports_a_server_that_ignores_sigterm() {
         let tmp = tempfile::tempdir().unwrap();
@@ -625,7 +684,10 @@ mod lifecycle_tests {
         // and keep the pid file so the owner can force-kill.
         let err = stop_with_grace(dir.path(), Duration::from_millis(300)).unwrap_err();
         assert!(err.contains("ignored SIGTERM"), "{err}");
-        assert!(pid_file(dir.path()).exists(), "pid file must survive for kill -9");
+        assert!(
+            pid_file(dir.path()).exists(),
+            "pid file must survive for kill -9"
+        );
         child.kill().unwrap(); // SIGKILL: the script traps TERM.
         let _ = child.wait();
     }
@@ -660,8 +722,16 @@ mod lifecycle_tests {
         // reported as an error, not a successful start. Absolute path: no
         // PATH dependence.
         let dir = tempfile::tempdir().unwrap();
-        let err = start(Some("/bin/true"), None, None, "127.0.0.1", 1, None, dir.path())
-            .unwrap_err();
+        let err = start(
+            Some("/bin/true"),
+            None,
+            None,
+            "127.0.0.1",
+            1,
+            None,
+            dir.path(),
+        )
+        .unwrap_err();
         assert!(err.contains("server exited immediately"), "{err}");
     }
 
