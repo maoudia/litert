@@ -268,6 +268,28 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn alive_reports_truthfully_for_unreaped_children() {
+        // waitpid(WNOHANG) returning 0 means "child still running", not
+        // "dead": alive() must report a live child alive, and must reap an
+        // exited-but-not-yet-waited child and report it dead.
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        assert!(alive(pid), "a live child must be reported alive");
+        child.kill().unwrap();
+        let dead_at = (0..100)
+            .map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                !alive(pid)
+            })
+            .position(|dead| dead);
+        assert!(
+            dead_at.is_some(),
+            "a killed child must be reaped and reported dead"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn command_line_lookup_with_missing_tool_is_none() {
         // Exercises the spawn-failure arm of the ps lookup.
         assert!(super::imp::command_line_with("definitely_not_a_command", 1).is_none());

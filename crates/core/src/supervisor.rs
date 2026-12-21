@@ -486,12 +486,216 @@ mod tests {
     }
 
     #[test]
+    fn state_dir_derives_from_the_real_environment() {
+        // The public entry point reads the process env; it must return a
+        // path derived from HOME (or the override), never a constant empty
+        // path. Env cannot be injected in-process, so the observable
+        // contract is: Ok => a non-empty derived path, Err => missing-env.
+        match state_dir() {
+            Ok(dir) => assert!(
+                !dir.as_os_str().is_empty(),
+                "state_dir() must derive a path from the environment"
+            ),
+            Err(e) => assert!(e.contains("HOME"), "{e}"),
+        }
+    }
+
+    #[test]
     fn config_parses_binary_key() {
         let dir = tempfile::tempdir().unwrap();
         let file = crate::config::path(dir.path());
         std::fs::write(&file, "binary = \"/opt/litert-lm\"\n").unwrap();
         let cfg = crate::config::load(&file).unwrap();
         assert_eq!(cfg.binary.as_deref(), Some("/opt/litert-lm"));
+    }
+}
+
+/// Lifecycle tests needing real processes: fake `litert-lm` server scripts,
+/// dead pids, and the pid-reuse identity guard. Unix-only because the fake
+/// servers are `#!/bin/sh` scripts and the identity guard shells out to `ps`.
+#[cfg(all(test, unix))]
+mod lifecycle_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    /// Write an executable `#!/bin/sh` script. The name must contain
+    /// "litert" so the pid-reuse identity guard recognizes it as ours.
+    fn fake_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    /// A well-behaved fake server: answers SIGTERM by exiting at once.
+    fn polite_server(dir: &Path) -> PathBuf {
+        fake_script(dir, "litert-lm-fake", "trap 'exit 0' TERM\nsleep 5 &\nwait")
+    }
+
+    #[test]
+    fn stop_reports_false_for_missing_and_stale_pids() {
+        let dir = tempfile::tempdir().unwrap();
+        // Nothing was ever started: nothing to stop, no error. The read-back
+        // pin also guards the call: stop must only ever see what we wrote.
+        assert_eq!(read_pid(dir.path()), None);
+        assert!(!stop(dir.path()).unwrap());
+        assert!(!stop_with_grace(dir.path(), Duration::from_secs(5)).unwrap());
+        // Stale pid file: the process is gone. stop must report false and
+        // clean the pid file up — not claim it stopped something.
+        let mut child = Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap(); // exited AND reaped: a stale pid
+        fs::write(pid_file(dir.path()), pid.to_string()).unwrap();
+        assert_eq!(read_pid(dir.path()), Some(pid));
+        assert!(!stop_with_grace(dir.path(), Duration::from_secs(5)).unwrap());
+        assert!(
+            !pid_file(dir.path()).exists(),
+            "stale pid file must be removed"
+        );
+    }
+
+    #[test]
+    fn stop_terminates_a_running_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = polite_server(tmp.path());
+        let dir = tempfile::tempdir().unwrap();
+
+        // The engine: stop_with_grace kills the server, reports true, and
+        // removes the pid file. The read-back pin also guards the call:
+        // stop must only ever see the pid we wrote.
+        let mut child = Command::new(&script).spawn().unwrap();
+        fs::write(pid_file(dir.path()), child.id().to_string()).unwrap();
+        assert_eq!(read_pid(dir.path()), Some(child.id()));
+        assert!(stop_with_grace(dir.path(), Duration::from_secs(5)).unwrap());
+        assert!(!pid_file(dir.path()).exists());
+        // wait_dead already reaped the child; wait() may report ECHILD.
+        let _ = child.wait();
+
+        // The wrapper: stop() reports the same real stop.
+        let mut child = Command::new(&script).spawn().unwrap();
+        fs::write(pid_file(dir.path()), child.id().to_string()).unwrap();
+        assert_eq!(read_pid(dir.path()), Some(child.id()));
+        assert!(stop(dir.path()).unwrap());
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn stop_refuses_a_reused_pid_that_is_not_litert() {
+        // Pid reuse guard: the pid file names a live process that is not
+        // litert. stop must refuse and leave that process alone.
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(pid_file(dir.path()), child.id().to_string()).unwrap();
+        assert_eq!(read_pid(dir.path()), Some(child.id()));
+        let err = stop_with_grace(dir.path(), Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("does not look like litert-lm"), "{err}");
+        assert!(
+            platform::alive(child.id()),
+            "the guard must not kill a non-litert pid"
+        );
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn stop_reports_a_server_that_ignores_sigterm() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The script marks readiness AFTER installing the TERM trap, so the
+        // test never races the trap installation (a TERM before it would
+        // kill the shell by default disposition).
+        let script = fake_script(
+            tmp.path(),
+            "litert-lm-ignorer",
+            "trap '' TERM\ntouch \"$(dirname \"$0\")/ready\"\nsleep 3",
+        );
+        let mut child = Command::new(&script).spawn().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(pid_file(dir.path()), child.id().to_string()).unwrap();
+        assert_eq!(read_pid(dir.path()), Some(child.id()));
+        let ready = tmp.path().join("ready");
+        let ready_at = (0..100)
+            .map(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                ready.exists()
+            })
+            .position(|ready| ready);
+        assert!(ready_at.is_some(), "ignorer script never became ready");
+        // The server outlives the grace period: stop must report the failure
+        // and keep the pid file so the owner can force-kill.
+        let err = stop_with_grace(dir.path(), Duration::from_millis(300)).unwrap_err();
+        assert!(err.contains("ignored SIGTERM"), "{err}");
+        assert!(pid_file(dir.path()).exists(), "pid file must survive for kill -9");
+        child.kill().unwrap(); // SIGKILL: the script traps TERM.
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn start_returns_the_pid_of_a_running_server() {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = polite_server(tmp.path());
+        let dir = tempfile::tempdir().unwrap();
+        let pid = start(
+            Some(script.to_str().unwrap()),
+            None,
+            None,
+            "127.0.0.1",
+            1,
+            None,
+            dir.path(),
+        )
+        .unwrap();
+        // start must hand back a real pid — never a fabricated one.
+        assert!(pid > 0, "start returned the non-pid {pid}");
+        assert!(platform::alive(pid));
+        assert_eq!(read_pid(dir.path()), Some(pid));
+        assert_eq!(status(dir.path()).unwrap(), Some(pid));
+        // Cleanup through the real stop path double-checks it.
+        assert!(stop(dir.path()).unwrap());
+    }
+
+    #[test]
+    fn start_fails_when_the_server_exits_immediately() {
+        // Fail-fast: a binary that dies within the grace window must be
+        // reported as an error, not a successful start. Absolute path: no
+        // PATH dependence.
+        let dir = tempfile::tempdir().unwrap();
+        let err = start(Some("/bin/true"), None, None, "127.0.0.1", 1, None, dir.path())
+            .unwrap_err();
+        assert!(err.contains("server exited immediately"), "{err}");
+    }
+
+    #[test]
+    fn status_reflects_the_pid_file_and_liveness() {
+        let dir = tempfile::tempdir().unwrap();
+        // No pid file at all: no server.
+        assert_eq!(status(dir.path()).unwrap(), None);
+        // Live pid recorded in the file.
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        fs::write(pid_file(dir.path()), child.id().to_string()).unwrap();
+        assert_eq!(status(dir.path()).unwrap(), Some(child.id()));
+        // Stale pid file: process gone, so no server.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(status(dir.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn passthrough_and_serve_propagate_binary_outcomes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ok = fake_script(tmp.path(), "litert-ok", "exit 0");
+        let fail = fake_script(tmp.path(), "litert-fail", "exit 3");
+        // passthrough: success is Ok, non-zero exit is Err, spawn failure is
+        // Err — all three propagated to the caller.
+        assert!(passthrough(ok.to_str().unwrap(), &["serve"]).is_ok());
+        let err = passthrough(fail.to_str().unwrap(), &["serve"]).unwrap_err();
+        assert!(err.contains("failed"), "{err}");
+        let err = passthrough("/nonexistent-litert-lm", &[]).unwrap_err();
+        assert!(err.contains("cannot run"), "{err}");
+        // serve builds the argv and delegates to passthrough: same contract.
+        assert!(serve(Some(ok.to_str().unwrap()), None, None, "127.0.0.1", 1).is_ok());
+        let err = serve(Some(fail.to_str().unwrap()), None, None, "127.0.0.1", 1).unwrap_err();
+        assert!(err.contains("failed"), "{err}");
     }
 }
 
