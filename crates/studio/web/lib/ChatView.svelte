@@ -1,6 +1,6 @@
 <script lang="ts">
 import { onDestroy, onMount } from "svelte";
-import { chatSend, onChatEvent } from "./api";
+import { chatCancel, chatModels, chatSend, onChatEvent } from "./api";
 import {
   applyChatEvent,
   initialState,
@@ -22,9 +22,30 @@ let currentTurn: number | null = null;
 // a second Enter or click within one IPC round-trip cannot spawn a second
 // turn. Not rendered, like currentTurn above.
 let sending = false;
+// Model picker: "default" is the sentinel for the config/env-resolved model
+// (sent as null). serverModels stays empty when the server was down at mount
+// time — a best-effort list, not an error state.
+const DEFAULT_MODEL = "default";
+let selectedModel = $state(DEFAULT_MODEL);
+let serverModels = $state<string[]>([]);
+// Stop was clicked and we are waiting for the turn's Done event to flip busy.
+let stopping = $state(false);
 let messagesEl: HTMLElement | undefined;
 let unlisten: (() => void) | undefined;
 let destroyed = false;
+
+// Best-effort model list: the server is often not started yet, and a
+// rejection there is expected — the picker simply keeps "default (config)"
+// and shows no banner (Review Focus #4). Called on mount (the pinned load)
+// and again whenever the chat tab becomes visible, so a server started after
+// app launch still populates the picker without a reload.
+function loadServerModels() {
+  chatModels()
+    .then((models) => {
+      if (!destroyed) serverModels = models;
+    })
+    .catch(() => {});
+}
 
 // Pin the view to the newest content. While hidden the container has no
 // layout (scrollHeight 0), so the write is skipped; on tab switch this
@@ -36,8 +57,19 @@ $effect(() => {
   if (el && messages.length > 0) el.scrollTop = el.scrollHeight;
 });
 
+// Refresh the picker list whenever the chat tab is shown, so a server
+// started after app launch still populates it (loadServerModels, above).
+$effect(() => {
+  if (!visible) return;
+  loadServerModels();
+});
+
 function handleEvent(event: ChatEvent) {
   messages = applyChatEvent(messages, event, currentTurn);
+  // Any turn-ending event clears the stopping flag: Done (normal finish or
+  // after cancel) and Error both end the turn, so "Stopping…" never outlives
+  // the turn it referred to.
+  if (event.turn === currentTurn && event.kind !== "token") stopping = false;
 }
 
 function withTurn(next: ChatMsg[], busy: boolean, error: string | null) {
@@ -54,6 +86,7 @@ onMount(() => {
     if (destroyed) off();
     else unlisten = off;
   });
+  loadServerModels();
 });
 
 onDestroy(() => {
@@ -70,7 +103,13 @@ async function send() {
     .map((m) => ({ role: m.role, content: m.text }));
   let turn: number;
   try {
-    turn = await chatSend({ prompt, history });
+    // The sentinel maps to null: the backend then resolves the model from
+    // env/config exactly like the pre-picker wire did.
+    turn = await chatSend({
+      prompt,
+      history,
+      model: selectedModel === DEFAULT_MODEL ? null : selectedModel,
+    });
   } catch (e) {
     // The turn never started (e.g. the server is down): banner only — no
     // user message is orphaned and the busy state never flips. The draft
@@ -86,6 +125,20 @@ async function send() {
   currentTurn = turn;
   draft = "";
   sending = false;
+}
+
+// Stop the running turn: the producer aborts the stream and the turn ends
+// with Done (partial text stays). A false result means the turn was already
+// finished — its Done/Error event drives the state refresh, so there is
+// nothing to report and no error to show.
+async function stop() {
+  if (currentTurn === null || stopping) return;
+  stopping = true;
+  const cancelled = await chatCancel(currentTurn).catch(() => false);
+  // The flag is set immediately for feedback; if the turn had already
+  // finished before the cancel landed, its Done event was consumed already
+  // and nothing will clear the flag — so drop it here instead.
+  if (!cancelled) stopping = false;
 }
 
 function onKeydown(e: KeyboardEvent) {
@@ -109,6 +162,23 @@ function onKeydown(e: KeyboardEvent) {
       <div class="bubble {msg.role}"><pre>{msg.text}</pre></div>
     {/each}
   </section>
+
+  <div class="controls">
+    <label class="model-picker">
+      Model
+      <select bind:value={selectedModel}>
+        <option value={DEFAULT_MODEL}>default (config)</option>
+        {#each serverModels as model}
+          <option value={model}>{model}</option>
+        {/each}
+      </select>
+    </label>
+    {#if messages.busy}
+      <button onclick={stop} disabled={stopping}>
+        {stopping ? "Stopping…" : "Stop"}
+      </button>
+    {/if}
+  </div>
 
   <div class="composer">
     <textarea
@@ -178,6 +248,29 @@ function onKeydown(e: KeyboardEvent) {
 
   .bubble.user pre {
     background: #d1f5d3;
+  }
+
+  .controls {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    margin-bottom: 0.5rem;
+  }
+
+  .model-picker {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    font-size: 0.85rem;
+  }
+
+  .model-picker select {
+    font-family: inherit;
+    font-size: 0.85rem;
+    padding: 0.3rem 0.5rem;
+    border: 1px solid #d0d0d0;
+    border-radius: 6px;
+    background: #f6f8fa;
   }
 
   .composer {

@@ -58,5 +58,6 @@ jobs:
           npm ci
           npm run build
           npm test
+          npm run check
       - run: cargo clippy -p lmkit-studio --all-targets -- -D warnings
       - run: cargo test -p lmkit-studio

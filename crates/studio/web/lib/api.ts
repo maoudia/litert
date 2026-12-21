@@ -19,6 +19,12 @@ export const chatSend = (req: ChatRequest) => invoke<number>("chat_send", { req 
 export const onChatEvent = (callback: (event: ChatEvent) => void) =>
   listen<ChatEvent>("lmkit://chat", (e) => callback(e.payload));
 
+// M4: the models the running server serves (empty list or rejection when the
+// server is down — the picker treats that as "default only"), and cancel of a
+// running turn (false = turn unknown or already finished).
+export const chatModels = () => invoke<string[]>("chat_models");
+export const chatCancel = (turn: number) => invoke<boolean>("chat_cancel", { turn });
+
 // Models + Settings commands. Tauri 2 camelCases top-level args
 // (`new_id` → `newId`), but struct args keep their own serde casing:
 // `req` is ImportRequest's camelCase, `cfg` keeps FileConfig's snake_case

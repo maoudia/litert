@@ -8,10 +8,12 @@ export type ChatEvent =
   | { kind: "error"; turn: number; message: string };
 
 // Mirrors lmkit_studio::chat::ChatRequest (prompt + history of lowercase
-// roles). No model field in M3 — the model picker is M4.
+// roles). `model` is the M4 picker's override: a nullable wire field —
+// absent or null means "resolve from env/config server-side".
 export interface ChatRequest {
   prompt: string;
   history: { role: "user" | "assistant"; content: string }[];
+  model?: string | null;
 }
 export interface ServerStatus {
   running: boolean;
