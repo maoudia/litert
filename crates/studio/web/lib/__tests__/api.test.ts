@@ -6,6 +6,7 @@ import {
   serverStatus, serverStart, serverStop, serverLogs, chatSend, chatModels, chatCancel,
   modelsImport, modelsRename, modelsDelete, settingsGet, settingsSave,
 } from "../api";
+import type { FileConfig, ServerStatus } from "../types";
 
 const mocked = vi.mocked(invoke);
 
@@ -18,8 +19,23 @@ describe("api wrappers", () => {
   });
 
   it("calls the right commands with the right args", async () => {
-    mocked.mockResolvedValue({} as never);
-    await serverStatus(); await serverStart(); await serverStop(); await serverLogs();
+    // One resolved value per wrapper, typed as that wrapper's return type
+    // (ServerStatus, pid, boolean, log string) — no `as never` lie.
+    mocked.mockResolvedValue({
+      running: false,
+      pid: null,
+      host: "127.0.0.1",
+      port: 1420,
+      binary: "lmkit-lm",
+      binary_source: "config",
+    } satisfies ServerStatus);
+    await serverStatus();
+    mocked.mockResolvedValue(42);
+    await serverStart();
+    mocked.mockResolvedValue(true);
+    await serverStop();
+    mocked.mockResolvedValue("log line");
+    await serverLogs();
     expect(mocked).toHaveBeenNthCalledWith(1, "server_status");
     expect(mocked).toHaveBeenNthCalledWith(2, "server_start");
     expect(mocked).toHaveBeenNthCalledWith(3, "server_stop");
@@ -34,9 +50,15 @@ describe("api wrappers", () => {
   // The M4 chat wire contract: chat_send passes the request through as `{ req }`
   // (model nullable), chat_models takes no args, chat_cancel takes `{ turn }`.
   it("chat wrappers pin the M4 wire contract", async () => {
-    mocked.mockResolvedValue(0 as never);
+    // Typed per wrapper: turn id (number), model list (string[]), cancel
+    // result (boolean).
     const req = { prompt: "hi", history: [], model: null };
-    await chatSend(req); await chatModels(); await chatCancel(7);
+    mocked.mockResolvedValue(1);
+    await chatSend(req);
+    mocked.mockResolvedValue(["phi"]);
+    await chatModels();
+    mocked.mockResolvedValue(true);
+    await chatCancel(7);
     expect(mocked).toHaveBeenNthCalledWith(1, "chat_send", { req });
     expect(mocked).toHaveBeenNthCalledWith(2, "chat_models");
     expect(mocked).toHaveBeenNthCalledWith(3, "chat_cancel", { turn: 7 });
@@ -47,10 +69,20 @@ describe("api wrappers", () => {
   // `{ old, newId }` / `{ id }`, settings_get takes no args and
   // settings_save the FileConfig as `{ cfg }`.
   it("models/settings wrappers pin the M4 wire contract", async () => {
-    mocked.mockResolvedValue({} as never);
     const req = { source: "phi.litertlm", id: "phi", hfRepo: "org/phi", hfToken: "tok" };
-    await modelsImport(req); await modelsRename("old", "new"); await modelsDelete("old");
-    await settingsGet(); await settingsSave({});
+    // Typed per wrapper: raw output strings, the FileConfig, and the void
+    // save result. FileConfig's fields are all optional — `{}` is valid.
+    const cfg: FileConfig = {};
+    mocked.mockResolvedValue("imported");
+    await modelsImport(req);
+    mocked.mockResolvedValue("renamed");
+    await modelsRename("old", "new");
+    mocked.mockResolvedValue("deleted");
+    await modelsDelete("old");
+    mocked.mockResolvedValue(cfg);
+    await settingsGet();
+    mocked.mockResolvedValue(undefined);
+    await settingsSave({});
     expect(mocked).toHaveBeenNthCalledWith(1, "models_import", { req });
     expect(mocked).toHaveBeenNthCalledWith(2, "models_rename", { old: "old", newId: "new" });
     expect(mocked).toHaveBeenNthCalledWith(3, "models_delete", { id: "old" });

@@ -53,6 +53,8 @@ async function refresh() {
     output = await modelsList();
     error = null;
   } catch (e) {
+    // A failed op leaves no stale result beside the error banner.
+    output = "";
     error = String(e);
   } finally {
     busyList = false;
@@ -72,6 +74,7 @@ async function importModel() {
     output = await modelsImport(req);
     error = null;
   } catch (e) {
+    output = "";
     error = String(e);
   } finally {
     busyImport = false;
@@ -79,12 +82,15 @@ async function importModel() {
 }
 
 async function renameModel() {
-  if (busyRename) return;
+  // Empty-field guard, same pattern as the import source: no invoke with a
+  // blank id (the backend would reject it with a raw error today).
+  if (busyRename || renameOld.trim() === "" || renameNew.trim() === "") return;
   busyRename = true;
   try {
-    output = await modelsRename(renameOld, renameNew);
+    output = await modelsRename(renameOld.trim(), renameNew.trim());
     error = null;
   } catch (e) {
+    output = "";
     error = String(e);
   } finally {
     busyRename = false;
@@ -103,6 +109,7 @@ async function deleteModel() {
     output = await modelsDelete(deleteId);
     error = null;
   } catch (e) {
+    output = "";
     error = String(e);
   } finally {
     busyDelete = false;
@@ -163,7 +170,10 @@ async function deleteModel() {
       New id
       <input bind:value={renameNew} />
     </label>
-    <button onclick={renameModel} disabled={busyRename}>
+    <button
+      onclick={renameModel}
+      disabled={busyRename || renameOld.trim() === "" || renameNew.trim() === ""}
+    >
       {busyRename ? "running…" : "Rename"}
     </button>
   </section>

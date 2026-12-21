@@ -42,7 +42,14 @@ let destroyed = false;
 function loadServerModels() {
   chatModels()
     .then((models) => {
-      if (!destroyed) serverModels = models;
+      if (destroyed) return;
+      serverModels = models;
+      // Guard: a selection that vanished from the refreshed list (e.g. the
+      // server restarted with a different registry) falls back to the
+      // config/env sentinel instead of sending a stale model id.
+      if (selectedModel !== DEFAULT_MODEL && !models.includes(selectedModel)) {
+        selectedModel = DEFAULT_MODEL;
+      }
     })
     .catch(() => {});
 }
