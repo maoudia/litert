@@ -34,7 +34,11 @@ export default defineConfig({
   webServer: {
     // vite preview serves web/dist (build.outDir) at "/"; the app talks to
     // the mock bridge via addInitScript, never to a real Tauri host.
-    command: `npx vite preview --port ${PORT} --strictPort`,
+    // --host 127.0.0.1: without it vite binds "localhost", which resolves
+    // per the runner's DNS order — a ::1 bind while BASE_URL polls IPv4
+    // leaves the process alive and the URL dead (60s webServer timeout on
+    // CI). Pinning both sides to IPv4 is deterministic everywhere.
+    command: `npx vite preview --host 127.0.0.1 --port ${PORT} --strictPort`,
     cwd: "..",
     url: BASE_URL,
     reuseExistingServer: !process.env.CI,
