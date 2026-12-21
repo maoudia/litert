@@ -1,0 +1,195 @@
+name: Reports
+
+# Quality reports pipeline (RetroBoard pattern): after every CI run on main,
+# re-run the test suite and the mutation analysis against that exact commit,
+# convert the results to Allure, and publish them to GitHub Pages.
+#
+# Safety: this run only checks out and tests the main commit the CI run was
+# for (branches: main below), never PR code; the artifacts and the JUnit /
+# mutation inputs are read-only. The dispatch path re-runs the tests fresh
+# instead of reading artifacts — simpler than artifact plumbing and cheap
+# here, the suites run in ~2 min.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Main-branch commit SHA to test
+        required: true
+      quality_run:
+        description: Reference for the quality run this dispatch stands in for (informational)
+        required: false
+
+permissions:
+  contents: read
+
+# A run in progress is never cancelled — the Pages history is read by the
+# next one.
+concurrency:
+  group: quality-reports
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tests:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # lmkit-studio is Tauri: its build needs the WebKit dev packages on
+      # Linux — the same set ci.yml's studio job installs.
+      - name: Install Linux WebKit deps
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The studio Rust tests need web/dist for tauri-build's generate_context!.
+      - name: Build studio frontend
+        working-directory: crates/studio
+        run: |
+          npm ci
+          npm run build
+      # Pinned to the version the JUnit config below was verified against
+      # (0.9.154). Bump deliberately, and re-check the config schema.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.154
+      # Prove the converters in CI before using them (16 node:test cases).
+      # Keep the quoted glob: the directory form does not work on node 22/26.
+      - name: Converter self-tests
+        run: node --test "scripts/quality/*.test.mjs"
+      # nextest emits JUnit only from a config profile (no --junit flag);
+      # generate the config inline instead of committing a .config/nextest.toml
+      # that would change local runs. report-skipped = "all" needs
+      # nextest >= 0.9.143.
+      - name: Unit tests (nextest, JUnit via generated config)
+        run: |
+          cat > nextest-junit.toml <<'EOF'
+          [profile.default.junit]
+          path = "junit.xml"
+          report-skipped = "all"
+          EOF
+          cargo nextest run --workspace --config-file nextest-junit.toml
+      # always: junit.xml must reach the report even when tests fail — the
+      # reports are how humans see why.
+      - name: Convert JUnit to Allure
+        if: always()
+        run: node scripts/quality/junit_to_allure.mjs junit.xml allure-results-unit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit.xml
+          path: junit.xml
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: allure-results-unit
+          path: allure-results-unit
+          retention-days: 14
+          if-no-files-found: ignore
+
+  mutation:
+    timeout-minutes: 90
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      # Pin the converter runtime to the same version the tests job uses.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Tracks latest (cargo-binstall fallback). If cargo-mutants ever changes
+      # the outcomes.json schema, the converters below fail loudly — that is
+      # the guard, so no version pin here.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      # v1 scope: core only — cli/src is clap wiring, low mutation value,
+      # high cost. Flags verified against cargo-mutants 27.1.0 --help: there
+      # is no --output-json; -o <dir> writes <dir>/mutants.out/outcomes.json,
+      # the file the converters consume.
+      - name: Mutation analysis
+        run: cargo mutants --dir crates/core/src -j 4 --timeout 60 -o mutation-out
+      # always: a floor regression (next step) must still leave the Allure
+      # results and the raw outcomes for the report.
+      - name: Convert mutation results to Allure
+        if: always()
+        run: node scripts/quality/mutation_allure.mjs mutation-out/mutants.out/outcomes.json allure-results-mutation
+      # Floor ratchet: absent floor file => bootstrap, exit 0; a regression
+      # exits 1 and fails this job — visible on main, does NOT block
+      # releases. The floor file is committed by the controller after the
+      # first main run; the workflow never creates it.
+      - name: Mutation floor ratchet
+        run: node scripts/quality/mutation_floor.mjs mutation-out/mutants.out/outcomes.json .quality/mutation-floor.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: allure-results-mutation
+          path: allure-results-mutation
+          retention-days: 14
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants.json
+          path: mutation-out/mutants.out/outcomes.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+  pages:
+    needs: [tests, mutation]
+    # Publish even when a test job failed: the reports are how humans see
+    # why. Only skip when the triggering CI run was cancelled.
+    if: always() && github.event.workflow_run.conclusion != 'cancelled'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: allure-results-*
+          path: allure-results
+          merge-multiple: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      # Allure pinned to 2.46.2 — bump deliberately, after checking the
+      # converters' output still generates cleanly.
+      - name: Install Allure
+        run: |
+          curl -sSLo allure.zip https://repo1.maven.org/maven2/io/qameta/allure/allure-commandline/2.46.2/allure-commandline-2.46.2.zip
+          unzip -q allure.zip
+      - name: Generate site
+        run: allure-2.46.2/bin/allure generate allure-results -o site --clean
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
