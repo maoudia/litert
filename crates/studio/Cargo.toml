@@ -1,6 +1,6 @@
 [package]
 name = "lmkit-studio"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Desktop studio for the LiteRT-LM server: server control, chat, models, settings"
 authors = ["Moncef AOUDIA <aoudiamoncef@users.noreply.github.com>"]
@@ -15,7 +15,7 @@ path = "src/lib.rs"
 tauri-build = { workspace = true }
 
 [dependencies]
-lmkit-core = { path = "../core", version = "0.2.0" }
+lmkit-core = { path = "../core", version = "0.3.0" }
 tauri = { workspace = true }
 tauri-plugin-single-instance = { workspace = true }
 serde = { workspace = true }
