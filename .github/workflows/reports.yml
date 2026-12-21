@@ -57,7 +57,7 @@ jobs:
       # Linux — the same set ci.yml's studio job installs.
       - name: Install Linux WebKit deps
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       # The studio Rust tests need web/dist for tauri-build's generate_context!.
@@ -121,7 +121,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       # Pin the converter runtime to the same version the tests job uses.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       # Tracks latest (cargo-binstall fallback). If cargo-mutants ever changes
