@@ -51,7 +51,7 @@ jobs:
     # The tauri bundler's rpm step has a history of pathologically slow
     # compression on GH runners (tauri#11478, tauri#15698); fail loudly
     # instead of running for hours if that regresses.
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       matrix:
         include:
