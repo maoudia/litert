@@ -196,7 +196,7 @@ jobs:
           unzip -q allure.zip
       - name: Generate site
         run: allure-2.46.2/bin/allure generate allure-results -o site --clean
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
       - id: deploy
