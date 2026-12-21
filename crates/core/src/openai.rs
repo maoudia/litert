@@ -588,6 +588,42 @@ mod tests {
         assert!(request.contains("q2"));
     }
 
+    /// Forces the mock server's multi-chunk body drain
+    /// (`while body_len < content_length`) to iterate: the request body is
+    /// ~32KB, far past the mock's 4096-byte chunk buffer, and `read()` caps
+    /// each call at the buffer size — so the body cannot arrive in one read
+    /// and the loop runs many times. Proves the drain loop (not just its
+    /// zero-iteration exit) reassembles a split body correctly.
+    #[test]
+    fn gateway_body_split_across_reads() {
+        let (port, handle) = spawn_sse_server(&["big", "-", "body", "!"]);
+        // 60 turns of 500 chars: ~32KB of JSON on the wire.
+        let turn = "x".repeat(500);
+        let history: Vec<HistoryMsg> = (0..60)
+            .map(|i| HistoryMsg {
+                role: if i % 2 == 0 {
+                    Role::User
+                } else {
+                    Role::Assistant
+                },
+                content: turn.clone(),
+            })
+            .collect();
+        let mut out = Collector::default();
+        chat_stream_with_history("127.0.0.1", port, "m", &history, "q", None, None, &mut out)
+            .unwrap();
+        let request = handle.join().unwrap();
+        // Stream completed; tokens concatenated exactly, as with a small body.
+        assert_eq!(String::from_utf8(out.0).unwrap(), "big-body!");
+        // The captured body is body-only (no headers) and exceeds 16KB, so
+        // the drain loop necessarily ran more than once.
+        assert!(
+            request.len() > 16 * 1024,
+            "request body only {} bytes; the loop never split",
+            request.len()
+        );
+    }
+
     #[test]
     fn chat_stream_with_history_connection_refused_errors() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

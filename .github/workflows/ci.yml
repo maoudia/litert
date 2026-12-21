@@ -38,12 +38,13 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
-      # Coverage gate: 100% of functions, >= 99% of lines, core+cli only
+      # Coverage gate: 100% of functions, 0 uncovered lines (region-union
+      # metric: a line covered in any instantiation counts), core+cli only
       # (lmkit-studio is exempt by spec ruling; its tests run in the studio
       # job below).
       # crates/core/src/test_io.rs is test scaffolding (failing IO doubles)
       # and is excluded; see README.
-      - run: cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-under-lines 99 --ignore-filename-regex test_io
+      - run: cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-uncovered-lines 0 --ignore-filename-regex test_io
 
   studio:
     timeout-minutes: 45

@@ -32,13 +32,12 @@ pub fn load(file: &Path) -> Result<FileConfig, String> {
 
 /// Write `cfg` to `file` as TOML. The inverse of `load`.
 pub fn save(file: &Path, cfg: &FileConfig) -> Result<(), String> {
-    // FileConfig holds only simple Option scalars, so `toml::to_string` cannot
-    // fail in practice; the error arm is defensive. It is matched inline rather
-    // than via `map_err` because that closure could never be exercised.
-    let text = match toml::to_string(cfg) {
-        Ok(text) => text,
-        Err(e) => return Err(format!("cannot serialize config: {e}")),
-    };
+    // FileConfig holds only simple Option scalars, so `toml::to_string`
+    // cannot fail on it — an invariant of the type itself. The failure path
+    // is unreachable by construction, so `expect` states the invariant
+    // instead of carrying a dead error arm.
+    let text = toml::to_string(cfg)
+        .expect("FileConfig is Option scalars; toml::to_string cannot fail on it");
     std::fs::write(file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))
 }
 

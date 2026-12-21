@@ -56,8 +56,8 @@ run = "cargo test"
 depends = ["studio-frontend"]
 
 [tasks.coverage]
-description = "Coverage gate: 100% functions, >= 99% lines (see README)"
-run = "cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-under-lines 99 --ignore-filename-regex test_io"
+description = "Coverage gate: 100% functions, 0 uncovered lines (see README)"
+run = "cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-uncovered-lines 0 --ignore-filename-regex test_io"
 depends = ["studio-frontend"]
 
 [tasks.studio]
