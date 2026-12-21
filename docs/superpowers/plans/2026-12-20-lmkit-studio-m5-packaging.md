@@ -205,3 +205,12 @@ docs/SMOKE.md                         # T5: the consolidated owner checklist (M2
 3. **Type consistency:** icon paths (T1 → T2 bundle.icon → T4 staging globs); bundle identifier = flatpak app id; artifact names feed the release job's merge-multiple; CSP string identical between constraint and T2.
 4. **Review Focus:** all 5 items have a verification step or an explicit SMOKE.md line (accepted gap per Q3).
 5. **Proportion:** plan ≈ spec-sized; configs are contracts, not transcripts.
+## Deferred to later milestones (from M5 execution + final review)
+
+- **First tag run (owner-triggered, `v0.2.0`):** watch for the documented risk spots — rpm build (timeout mitigation in place; one-line `--bundles deb,appimage` switch on the ubuntu leg if it bites), NSIS/WiX/linuxdeploy bootstrap downloads, flatpak-builder extension resolution, x86_64 dmg on the arm runner. All fail loudly.
+- **Owner:** walk `docs/SMOKE.md` (22 items) before tagging; then tag `v0.2.0` to trigger the release pipeline.
+- **Signing/notarization fast-follow (owner-gated):** Apple Developer ID + CI secrets (spec Q4); v1 ships unsigned with documented Gatekeeper/SmartScreen workarounds.
+- **Flatpak candidates:** bundling litert-lm or flatpak-spawn for in-sandbox Start/Stop (new task); `skip: dist` manifest semantics (fails loudly on first run if wrong).
+- **Cosmetics/next-touch:** api.test.ts trailing newline; tauri.conf.json pre-existing trailing newline; rename-button disabled hint; `tauri icon` accepts SVG directly (future convenience — no PNG intermediate needed).
+- **deb on Ubuntu 24.04+:** libgtk-3-0t64 transition — fix deps only if a real install fails (documented in SMOKE.md).
+- **Process note (adopted from the final review):** whole-branch reviews get a "every job that runs a build command has its dependency-install step" check — the studio-bundle npm ci omission was caught by the broad seat, not the task seat.
