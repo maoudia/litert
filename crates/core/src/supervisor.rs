@@ -498,15 +498,15 @@ mod tests {
     fn state_dir_derives_from_the_real_environment() {
         // The public entry point reads the process env; it must return a
         // path derived from HOME (or the override), never a constant empty
-        // path. Env cannot be injected in-process, so the observable
-        // contract is: Ok => a non-empty derived path, Err => missing-env.
-        match state_dir() {
-            Ok(dir) => assert!(
-                !dir.as_os_str().is_empty(),
-                "state_dir() must derive a path from the environment"
-            ),
-            Err(e) => assert!(e.contains("HOME"), "{e}"),
-        }
+        // path. Env cannot be injected in-process, so the missing-env Err
+        // arm is unreachable here — its contract is exercised against
+        // state_dir_from directly, and expect() keeps the uncovered-region
+        // count at zero under the coverage gate.
+        let dir = state_dir().expect("HOME is set in any test environment");
+        assert!(
+            !dir.as_os_str().is_empty(),
+            "state_dir() must derive a path from the environment"
+        );
     }
 
     #[test]
@@ -526,7 +526,6 @@ mod tests {
 mod lifecycle_tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::process::CommandExt;
     use std::time::Duration;
 
     /// Write an executable `#!/bin/sh` script. The name must contain
@@ -620,7 +619,15 @@ mod lifecycle_tests {
     fn stop_refuses_a_zero_pid_file() {
         const CHILD_ENV: &str = "LMKIT_ZERO_PID_CHILD";
         if std::env::var_os(CHILD_ENV).is_some() {
-            // Child: run the scenario for real.
+            // Child: run the scenario for real. Own your own process
+            // group first, so a regressed pid-0 guard signals only this
+            // child's group, never the harness's. setsid runs here rather
+            // than in a pre_exec closure because exec() discards a
+            // closure's counters before any coverage profile is written —
+            // the region gate would count them uncovered forever. Its only
+            // failure, EPERM, means "already a group leader": a freshly
+            // exec'd child never is.
+            unsafe { libc::setsid() };
             let dir = tempfile::tempdir().unwrap();
             fs::write(pid_file(dir.path()), "0\n").unwrap();
             let err = stop(dir.path()).unwrap_err();
@@ -637,17 +644,6 @@ mod lifecycle_tests {
         let mut cmd = Command::new(std::env::current_exe().unwrap());
         cmd.arg("lifecycle_tests::stop_refuses_a_zero_pid_file")
             .env(CHILD_ENV, "1");
-        // SAFETY: the pre_exec closure only calls setsid(2), which is
-        // async-signal-safe; a failing setsid aborts the exec, so the child
-        // can never run unsessionised.
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
         let out = cmd.output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(

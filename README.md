@@ -138,6 +138,14 @@ button: cancelling aborts the stream at the next token boundary and keeps
 the partial text (the turn ends normally). Imports have no cancel — a
 running import runs to completion.
 
+<p align="center">
+  <img src="docs/screenshots/server.png" alt="Server view: status card, Start/Stop buttons, server log tail" width="48%">
+  <img src="docs/screenshots/chat.png" alt="Chat view: streaming reply, model picker, Stop button" width="48%">
+  <img src="docs/screenshots/models.png" alt="Models view: registry list, import, rename, delete" width="48%">
+  <img src="docs/screenshots/settings.png" alt="Settings view: config.toml editor with the Save guard" width="48%">
+</p>
+<p align="center"><i>Server · Chat · Models · Settings</i></p>
+
 Dev run (Node.js comes from `mise install`; `mise run setup` first for the
 `litert-lm` venv):
 
@@ -241,11 +249,19 @@ CI runs fmt/clippy/test/coverage on macOS, Ubuntu, and Windows; tagging `v*`
 publishes the CLI binaries, the LMKit Studio bundles and a Flatpak bundle to
 GitHub Releases — see [Packaging & releases](#packaging--releases).
 
-Coverage is gated at **100% of functions and ≥99% of lines**
-(`crates/core/src/test_io.rs` — failing IO doubles for tests — is excluded). Every error
-path, including the platform process-management failures, is exercised; the
-few sub-100% lines are llvm-cov partial-region artifacts on lines that do
-execute.
+Coverage is gated at **100% of functions and 0 uncovered lines** for
+`lmkit-core` + `lmkit-cli` — the region-union metric: a line covered in any
+instantiation counts. Every error path, including the platform
+process-management failures, is exercised:
+
+```bash
+cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 \
+  --fail-uncovered-lines 0 --ignore-filename-regex test_io
+```
+
+`crates/core/src/test_io.rs` — failing IO doubles for tests — is excluded as
+test scaffolding; `lmkit-studio` is out of the coverage gate by spec ruling
+(its tests run in the studio job).
 
 ### Quality tooling, locally
 
@@ -261,6 +277,12 @@ cargo +nightly fuzz run config_toml        # repo root (cargo-fuzz resolves
 cargo mutants --dir crates/core/src --timeout 60 -o mutation-out
                                            # mutation smoke (needs
                                            # cargo-mutants; CI uses -j 4)
+cd crates/studio && npm run e2e            # Playwright e2e: the built
+                                           # frontend in real Chromium
+                                           # against the mock Tauri bridge
+node crates/studio/e2e/capture.mjs         # re-capture the Studio
+                                           # screenshots above (needs web/
+                                           # dist built: npm run build)
 ```
 
 To render an Allure report locally: download the
@@ -274,19 +296,27 @@ Quality runs in three layers — a push gate, post-gate reports, and a nightly
 fuzz — in the spirit of a RetroBoard-style estate:
 
 - **Push gate (CI)** — fmt / clippy / test on macOS, Ubuntu and Windows, the
-  coverage gate (**100% of functions, ≥99% of lines** for core+cli), and the
-  studio job (build + vitest + svelte-check) on all three OSes.
+  coverage gate (**100% of functions, 0 uncovered lines** for core+cli), the
+  studio job (build + vitest + svelte-check) on all three OSes, and the
+  Playwright **e2e job**: 20 tests driving the built frontend in real
+  Chromium against the mock Tauri boundary (app logic real; only the bridge
+  mocked).
 - **Post-gate reports** — after every CI run on main, the
   [Reports workflow](.github/workflows/reports.yml) re-runs the test suite
   and a mutation analysis against that exact commit and publishes an
   [Allure report](https://maoudia.github.io/litertlm-tools/) to GitHub Pages
-  (the site is published after every CI run on main; it goes live on the
-  first such run). Mutation analysis is `cargo-mutants` on `lmkit-core`
-  (v1 scope — the CLI is clap wiring), ratcheted against a floor in
-  `.quality/mutation-floor.json`: a score regression fails the reports run
-  (visible on main, does not block releases). The first run has no floor
-  yet — it records the current score as the initial floor, which is then
-  committed; until then the ratchet bootstraps rather than gates.
+  — unit, mutation and, via a cross-run artifact download, the e2e suite
+  results in one place. Mutation analysis is `cargo-mutants` on `lmkit-core`
+  (v1 scope — the CLI is clap wiring), ratcheted against the floor armed in
+  `.quality/mutation-floor.json` (**0.8702** — 114 of 131 scored mutants
+  caught): a score regression fails the reports run (visible on main, does
+  not block releases), and the floor only ever moves up. The 17 missed
+  mutants are structurally unkillable on the ubuntu runner — 16
+  `#[cfg(windows)]` mutants plus one nanosecond-exact equivalent — and are
+  recorded with their justifications in
+  [.quality/MUTATION-RESIDUALS.md](.quality/MUTATION-RESIDUALS.md); a
+  Windows mutation job is the ledgered route to killing the 16 platform
+  mutants.
 - **Nightly fuzz** — `cargo-fuzz` (nightly toolchain) on the two
   untrusted-input parsers: the SSE delta parser and the config TOML parser
   ([Fuzz workflow](.github/workflows/fuzz.yml)). A crash fails the nightly
