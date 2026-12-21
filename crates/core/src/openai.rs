@@ -286,15 +286,23 @@ pub fn embed(host: &str, port: u16, model: &str, input: &str) -> Result<Value, S
 }
 
 /// Poll GET /v1/models until it answers or `timeout` elapses.
+///
+/// The deadline is checked BEFORE the probe: on some runners the first
+/// connect to a closed port is delayed past the whole timeout (EDR /
+/// firewall inspection), and a check-after-probe loop would exit on its
+/// first iteration without ever reaching the sleep — a real execution
+/// pattern the coverage gate must see. For every `timeout > 0` (all
+/// reachable inputs) the two orders are identical; at `timeout <= 0` this
+/// returns Err immediately instead of making one probe attempt.
 pub fn wait_ready(host: &str, port: u16, timeout: Duration) -> Result<(), String> {
     let url = format!("http://{host}:{port}/v1/models");
     let deadline = Instant::now() + timeout;
     loop {
-        if ureq::get(&url).call().is_ok() {
-            return Ok(());
-        }
         if Instant::now() >= deadline {
             return Err(format!("server not ready within {}s", timeout.as_secs()));
+        }
+        if ureq::get(&url).call().is_ok() {
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(250));
     }

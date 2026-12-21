@@ -276,6 +276,20 @@ mod tests {
         assert!(terminate(pid).is_err());
     }
 
+    /// The null-handle arms of terminate/process_identity need a pid
+    /// OpenProcess REJECTS, not one it merely fails to kill: on windows a
+    /// just-exited process object can linger (async teardown), so
+    /// OpenProcess succeeds on a dead pid and the failure surfaces through
+    /// the query/TerminateProcess paths instead. A pid outside the
+    /// allocation range is rejected unconditionally.
+    #[cfg(all(test, windows))]
+    #[test]
+    fn terminate_and_identity_fail_for_a_never_existing_pid() {
+        let pid = u32::MAX;
+        assert!(terminate(pid).is_err());
+        assert!(process_identity(pid).is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn alive_reports_truthfully_for_unreaped_children() {
