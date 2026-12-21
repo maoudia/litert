@@ -61,32 +61,32 @@
       "extra-files": [
         {
           "path": "crates/core/Cargo.toml",
-          "type": "toml-toml",
+          "type": "toml",
           "jsonpath": "$.package.version"
         },
         {
           "path": "crates/cli/Cargo.toml",
-          "type": "toml-toml",
+          "type": "toml",
           "jsonpath": "$.package.version"
         },
         {
           "path": "crates/cli/Cargo.toml",
-          "type": "toml-toml",
+          "type": "toml",
           "jsonpath": "$.dependencies.lmkit-core.version"
         },
         {
           "path": "crates/studio/Cargo.toml",
-          "type": "toml-toml",
+          "type": "toml",
           "jsonpath": "$.package.version"
         },
         {
           "path": "crates/studio/Cargo.toml",
-          "type": "toml-toml",
+          "type": "toml",
           "jsonpath": "$.dependencies.lmkit-core.version"
         },
         {
           "path": "crates/studio/tauri.conf.json",
-          "type": "json-path",
+          "type": "json",
           "jsonpath": "$.version"
         }
       ]
