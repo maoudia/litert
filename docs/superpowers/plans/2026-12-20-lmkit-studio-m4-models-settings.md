@@ -326,3 +326,9 @@ All green.
 3. **Type consistency:** `ImportRequest` field names + camelCase JS mapping consistent T2↔T3; `FileConfig` wire consistent T1↔T3; `ChatRequest.model` consistent T2↔T4; command names consistent T2↔T3/T4; `cancel_turn`/`chat_cancel`/`addr` names consistent.
 4. **Review Focus:** #1→T2 test + T3 smoke; #2→T1 tests + T3 display; #3→T2 tests; #4→T2 test + T4 fallback; #5→T3 smoke (Rust side stateless, covered by T2 command tests).
 5. **Proportion:** plan ≈ spec-sized; code blocks are contracts.
+## Deferred to later milestones (from M4 execution + final review)
+
+- **M5 polish:** stale `selectedModel` guard when a refresh drops it (one-liner); `renameModel` empty-field guard (raw backend errors surface today); stale raw output beside error banner (cosmetic); `as never` cast in api.test.ts; repo-wide trailing-newline cleanup; `passthrough`/`passthrough_capture` consolidation + `live()` body extraction + test-fake helpers into `tests/support/` (when the CLI freeze lifts); gateway body assertions JSON-parse hardening (optional).
+- **Awareness:** svelte-check's TS7 backend is experimental (caret ranges mitigate); `code().unwrap_or(-1)` signal-kill branch untestable-portable; `effective()` double config load (theoretical TOCTOU); test tempdir `.keep()` leaks (hygiene).
+- **Tracked issue:** https://github.com/maoudia/litertlm-tools/issues/1 — cli_dispatch serve/echo-fake flake family under load (frozen crate; CI is the evidence path; file-fix owned by next milestone).
+- **M5 (carried from M2/M3):** packaging (dmg/AppImage/deb, msi/nsis, Flatpak with own WebKit runtime), real icons (32×32 placeholders ship), `csp` hardening, single-instance window-focus, code signing/notarization decision (spec Q4, owner pending).
