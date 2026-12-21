@@ -12,9 +12,18 @@ name: Dependabot auto-merge
 # The 30-minute job timeout caps the wait: the studio job can run up to 45
 # minutes, in which case this fails safe and the PR stays open for a human.
 on:
-  # zizmor: pull_request_target is needed for a write token on Dependabot pull
-  # requests; nothing of the PR is checked out or executed.
-  pull_request_target: # zizmor: ignore[dangerous-triggers]
+  # Dependabot PRs are same-repo branches (never forks), and this repo's
+  # default workflow token permissions are "write" — so a plain pull_request
+  # trigger carries the write token this job needs. The job checks out NO PR
+  # code (only fetch-metadata + gh CLI), so untrusted code never runs, the
+  # safety property a pull_request_target would advertise.
+  # Observed platform behavior that forced this: pull_request_target runs in
+  # this repository fail with startup_failure ("workflow file issue") on every
+  # trigger — reproduced with identical content under both triggers (the
+  # pull_request variant starts; the target variant does not), likely a side
+  # effect of the repo's recent public switch. Do not "restore" the target
+  # trigger without re-running this experiment.
+  pull_request:
     types: [opened, reopened, synchronize]
 
 permissions: {}
