@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use lmkit_core::config;
-use lmkit_core::openai::{HistoryMsg, Role};
+use lmkit_core::openai::{self, HistoryMsg, Role};
 use lmkit_studio::chat::ResolvedTurn;
 use lmkit_studio::{ChatBridge, ChatCmds, ChatEvent, ChatRequest, Emitter};
 
@@ -60,6 +60,26 @@ fn wait_for_turn_end(emitter: &CollectingEmitter, turn: u32) -> Vec<ChatEvent> {
         assert!(
             Instant::now() < deadline,
             "no terminal event for turn {turn} within 5s: {events:?}"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Poll until the first Token event for `turn` arrives; bounded like
+/// `wait_for_turn_end`.
+fn wait_for_first_token(emitter: &CollectingEmitter, turn: u32) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let events = emitter.events.lock().unwrap().clone();
+        if events
+            .iter()
+            .any(|e| turn_of(e) == turn && matches!(e, ChatEvent::Token { .. }))
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no first token for turn {turn} within 5s"
         );
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -252,4 +272,107 @@ fn chat_request_round_trips_the_wire_shape() {
     // Unknown roles are rejected: the wire only speaks user/assistant.
     let bad = r#"{"prompt": "Hi", "history": [{"role": "system", "content": "x"}]}"#;
     assert!(serde_json::from_str::<ChatRequest>(bad).is_err());
+}
+
+// ------------------------------------------------------------- M4: cancel
+
+#[test]
+fn cancel_mid_stream_keeps_partial() {
+    // Token 1 goes out, the server pauses 300ms, then streams the rest:
+    // the cancel below lands inside the pause, with one token in hand.
+    let mut server = SseServer::start(Script::SlowPause(Duration::from_millis(300)));
+    let bridge = ChatBridge::new();
+    let (probe, emitter) = collector();
+    let turn = bridge
+        .spawn_turn(Arc::clone(&emitter), &target(&server), "Hi", &[])
+        .unwrap();
+    wait_for_first_token(&probe, turn);
+    assert!(bridge.cancel_turn(turn));
+    let events = wait_for_turn_end(&probe, turn);
+    server.shutdown();
+    // The terminal event is Done — NOT Error — and the partial text
+    // received before the cancel is kept.
+    assert!(
+        matches!(events.last(), Some(ChatEvent::Done { .. })),
+        "{events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(e, ChatEvent::Error { .. })),
+        "{events:?}"
+    );
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            ChatEvent::Token { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "Hel");
+    // The producer finished and left the registry: a later cancel of this
+    // turn finds no entry. (Done is emitted after the entry leaves, so
+    // this is race-free.)
+    assert!(!bridge.cancel_turn(turn));
+}
+
+#[test]
+fn cancel_unknown_turn_returns_false() {
+    let bridge = ChatBridge::new();
+    assert!(!bridge.cancel_turn(0));
+    assert!(!bridge.cancel_turn(u32::MAX));
+}
+
+// --------------------------------------------------------- M4: wire + models
+
+#[test]
+fn chat_request_model_field_round_trips() {
+    // The model picker rides the wire as a nullable field: present =>
+    // Some, absent or null => None (the env/config resolution then rules).
+    let wire = r#"{"prompt":"q","history":[{"role":"user","content":"a"}],"model":"m"}"#;
+    let req: ChatRequest = serde_json::from_str(wire).unwrap();
+    assert_eq!(req.model.as_deref(), Some("m"));
+    let wire = r#"{"prompt":"q","history":[]}"#;
+    let req: ChatRequest = serde_json::from_str(wire).unwrap();
+    assert_eq!(req.model, None);
+    let wire = r#"{"prompt":"q","history":[],"model":null}"#;
+    let req: ChatRequest = serde_json::from_str(wire).unwrap();
+    assert_eq!(req.model, None);
+}
+
+#[test]
+fn chat_models_lists_server_models() {
+    let mut server = SseServer::start(Script::Json(r#"{"data":[{"id":"m1"},{"id":"m2"}]}"#));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config::path(dir.path()),
+        format!("port = {}\n", server.addr().1),
+    )
+    .unwrap();
+    let cmds = ChatCmds {
+        state_dir: dir.path().to_path_buf(),
+        env_model: None,
+    };
+    // addr() resolves host/port from config + defaults, no model query.
+    let (host, port) = cmds.addr().unwrap();
+    assert_eq!(host, "127.0.0.1");
+    assert_eq!(port, server.addr().1);
+    assert_eq!(openai::models(&host, port).unwrap(), vec!["m1", "m2"]);
+    server.shutdown();
+}
+
+#[test]
+fn chat_models_server_down_errors() {
+    let server = SseServer::down();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config::path(dir.path()),
+        format!("port = {}\n", server.addr().1),
+    )
+    .unwrap();
+    let cmds = ChatCmds {
+        state_dir: dir.path().to_path_buf(),
+        env_model: None,
+    };
+    let (host, port) = cmds.addr().unwrap();
+    let err = openai::models(&host, port).unwrap_err();
+    assert!(err.contains("is the server running"), "{err}");
 }

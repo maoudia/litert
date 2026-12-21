@@ -11,6 +11,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// The token list the default and abort scripts stream.
 fn default_tokens() -> Vec<String> {
@@ -27,6 +28,14 @@ pub enum Script {
     /// content-length reader errors on the premature close instead of
     /// seeing a clean end.
     AbortAfter(usize),
+    /// Serve a raw JSON body with `content-type: application/json` — the
+    /// `/v1/models` shape for the chat-models tests.
+    Json(&'static str),
+    /// Stream the first default token, pause `pause`, then stream the rest
+    /// and `data: [DONE]`. The pause is a deterministic mid-stream window
+    /// for the cancellation test: the client has one token in hand and is
+    /// blocked on the next read when cancel lands.
+    SlowPause(Duration),
 }
 
 impl Default for Script {
@@ -114,7 +123,7 @@ fn serve_one(mut stream: TcpStream, script: &Script) {
                 push_token_line(&mut body, token);
             }
             body.push_str("data: [DONE]\n");
-            write_head(&mut stream, body.len());
+            write_head(&mut stream, "text/event-stream", body.len());
             let _ = stream.write_all(body.as_bytes());
             let _ = stream.flush();
         }
@@ -132,10 +141,38 @@ fn serve_one(mut stream: TcpStream, script: &Script) {
             for token in tokens.iter().take(*count) {
                 push_token_line(&mut sent, token);
             }
-            write_head(&mut stream, declared.len());
+            write_head(&mut stream, "text/event-stream", declared.len());
             let _ = stream.write_all(sent.as_bytes());
             let _ = stream.flush();
             // stream drops here => FIN before the declared length.
+        }
+        Script::Json(body) => {
+            write_head(&mut stream, "application/json", body.len());
+            let _ = stream.write_all(body.as_bytes());
+            let _ = stream.flush();
+        }
+        Script::SlowPause(pause) => {
+            // Declare the full default body, send the first token, pause,
+            // then send the rest: the cancel test lands inside the pause.
+            let tokens = default_tokens();
+            let mut declared = String::new();
+            for token in &tokens {
+                push_token_line(&mut declared, token);
+            }
+            declared.push_str("data: [DONE]\n");
+            write_head(&mut stream, "text/event-stream", declared.len());
+            let mut first = String::new();
+            push_token_line(&mut first, &tokens[0]);
+            let _ = stream.write_all(first.as_bytes());
+            let _ = stream.flush();
+            std::thread::sleep(*pause);
+            let mut rest = String::new();
+            for token in &tokens[1..] {
+                push_token_line(&mut rest, token);
+            }
+            rest.push_str("data: [DONE]\n");
+            let _ = stream.write_all(rest.as_bytes());
+            let _ = stream.flush();
         }
     }
 }
@@ -148,9 +185,9 @@ fn push_token_line(body: &mut String, token: &str) {
     body.push('\n');
 }
 
-fn write_head(stream: &mut TcpStream, body_len: usize) {
+fn write_head(stream: &mut TcpStream, content_type: &str, body_len: usize) {
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n"
     );
     let _ = stream.write_all(head.as_bytes());
 }

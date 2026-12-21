@@ -2,12 +2,13 @@
 //! injectable [`Emitter`], proven headlessly before any UI consumes it.
 //! The wire contract is pinned here (Task 3 mirrors it in TypeScript):
 //! [`ChatEvent`] serializes with `tag = "kind"` on the `"lmkit://chat"`
-//! channel, and [`ChatRequest`] arrives as `{prompt, history}`.
+//! channel, and [`ChatRequest`] arrives as `{prompt, history, model}`.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 
 use lmkit_core::domain::model::{resolve_model, with_backend};
 use lmkit_core::openai::{HistoryMsg, chat_stream_with_history};
@@ -36,14 +37,16 @@ pub trait Emitter: Send + Sync {
 }
 
 /// One chat request as it arrives on the command wire:
-/// `{"prompt": "...", "history": [{"role": "user"|"assistant", "content": "..."}]}`.
-/// The M3 wire is prompt+history only — no model picker yet (M4); system
-/// and max_tokens come from config.toml server-side. Do NOT add fields
-/// nobody sends.
+/// `{"prompt": "...", "history": [...], "model": "..."}`. `model` is the
+/// M4 model picker's override and a nullable wire field: absent or null
+/// => None, and the turn resolves the model from env/config as before.
+/// System and max_tokens come from config.toml server-side. Do NOT add
+/// fields nobody sends.
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct ChatRequest {
     pub prompt: String,
     pub history: Vec<HistoryMsg>,
+    pub model: Option<String>,
 }
 
 /// Everything `chat_stream_with_history` needs, resolved from config/env/request.
@@ -73,18 +76,27 @@ impl ChatCmds {
         })
     }
 
-    /// Resolves host/port (config.toml, DEFAULT_HOST/DEFAULT_PORT fallbacks),
-    /// model = `with_backend(resolve_model(req_model, env_model, cfg.model,
-    /// host, port)?, cfg.backend)`, system/max_tokens from cfg. Core's
-    /// `resolve_model` precedence is explicit > env > config >
-    /// single-registered-model — the last is a server query that can Err
-    /// ("no model" / server unreachable), and that Err propagates.
-    pub fn effective(&self, req_model: Option<&str>) -> Result<ResolvedTurn, String> {
+    /// host/port from config.toml with DEFAULT_HOST/DEFAULT_PORT
+    /// fallbacks — NO model resolution, so the server's model list works
+    /// before any model is registered.
+    pub fn addr(&self) -> Result<(String, u16), String> {
         let cfg = config::load(&config::path(&self.state_dir))?;
         let host = cfg
             .host
             .unwrap_or_else(|| supervisor::DEFAULT_HOST.to_string());
         let port = cfg.port.unwrap_or(supervisor::DEFAULT_PORT);
+        Ok((host, port))
+    }
+
+    /// Resolves host/port via [`ChatCmds::addr`], model =
+    /// `with_backend(resolve_model(req_model, env_model, cfg.model,
+    /// host, port)?, cfg.backend)`, system/max_tokens from cfg. Core's
+    /// `resolve_model` precedence is explicit > env > config >
+    /// single-registered-model — the last is a server query that can Err
+    /// ("no model" / server unreachable), and that Err propagates.
+    pub fn effective(&self, req_model: Option<&str>) -> Result<ResolvedTurn, String> {
+        let (host, port) = self.addr()?;
+        let cfg = config::load(&config::path(&self.state_dir))?;
         let model = resolve_model(
             req_model,
             self.env_model.as_deref(),
@@ -116,14 +128,21 @@ impl Emitter for TauriEmitter {
 
 /// `io::Write` adapter turning each written chunk into a `Token` event on
 /// the bridge's channel. A send failure becomes `BrokenPipe` so
-/// `chat_stream` aborts instead of spinning against a dead consumer.
+/// `chat_stream` aborts instead of spinning against a dead consumer. The
+/// turn's cancel flag is checked per write: once set, the stream aborts
+/// at the next token boundary with `BrokenPipe` (the producer turns that
+/// into a silent channel close — see `ChatBridge::spawn_turn`).
 struct TokenWriter {
     tx: mpsc::Sender<ChatEvent>,
     turn: u32,
+    cancel: Arc<AtomicBool>,
 }
 
 impl Write for TokenWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "turn cancelled"));
+        }
         // The SSE layer calls write() once per complete UTF-8 token string,
         // so the lossy conversion never corrupts here.
         let text = String::from_utf8_lossy(buf);
@@ -144,15 +163,43 @@ impl Write for TokenWriter {
 /// Drives chat turns: one [`ChatBridge::spawn_turn`] per user message, with
 /// events flowing producer → channel → consumer → [`Emitter`]. A single
 /// mpsc channel guarantees ordering, and `Done` is only emitted when the
-/// turn saw no `Error`.
+/// turn saw no `Error`. Each turn also registers a cancel flag so
+/// [`ChatBridge::cancel_turn`] can abort a running stream.
 pub struct ChatBridge {
     next: AtomicU32,
+    /// Per-turn cancel flags, keyed by turn id. The entry goes in when the
+    /// turn spawns and out when its producer finishes, so cancelling an
+    /// unknown or already-finished turn finds nothing and returns false.
+    /// Arc-shared so the producer thread can remove its own entry.
+    cancels: Arc<Mutex<HashMap<u32, Arc<AtomicBool>>>>,
 }
 
 impl ChatBridge {
     pub fn new() -> Self {
         Self {
             next: AtomicU32::new(0),
+            cancels: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// The cancel registry, tolerating a poisoned lock: a cancel path must
+    /// never panic, even if a producer ever panicked while holding it.
+    fn registry(&self) -> MutexGuard<'_, HashMap<u32, Arc<AtomicBool>>> {
+        self.cancels.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Cancel a running turn: sets its producer's flag so the stream
+    /// aborts at the next token boundary and the turn ends with `Done`
+    /// (the partial text is kept). Returns true if the flag was armed by
+    /// this call; unknown or already-finished turns have no entry, so they
+    /// return false without panicking.
+    pub fn cancel_turn(&self, turn: u32) -> bool {
+        match self.registry().get(&turn) {
+            Some(flag) => {
+                flag.store(true, Ordering::SeqCst);
+                true
+            }
+            None => false,
         }
     }
 
@@ -172,30 +219,65 @@ impl ChatBridge {
             ));
         }
         let turn = self.next.fetch_add(1, Ordering::SeqCst);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.registry().insert(turn, Arc::clone(&cancel));
         let (tx, rx) = mpsc::channel::<ChatEvent>();
         let producer_tx = tx.clone();
+        let registry = Arc::clone(&self.cancels);
         let target = turn_target.clone();
         let history = history.to_vec();
         let prompt = prompt.to_string();
-        // Producer: streams the turn into the channel as tokens arrive; on
-        // stream error, sends Error so the consumer never emits Done.
+        // Producer: streams the turn into the channel as tokens arrive. A
+        // real stream error sends Error (the consumer then never emits
+        // Done); a user cancel closes the channel SILENTLY so the consumer
+        // emits Done and the UI keeps the partial text; a panic inside the
+        // stream call surfaces as Error{"internal error"} — never a
+        // silent Done.
         std::thread::spawn(move || {
-            let mut writer = TokenWriter { tx, turn };
-            let result = chat_stream_with_history(
-                &target.host,
-                target.port,
-                &target.model,
-                &history,
-                &prompt,
-                target.system.as_deref(),
-                target.max_tokens,
-                &mut writer,
-            );
-            if let Err(message) = result {
-                // Best effort: a send failure only means the consumer —
-                // and the UI behind it — is already gone.
-                let _ = producer_tx.send(ChatEvent::Error { turn, message });
+            let mut writer = TokenWriter {
+                tx,
+                turn,
+                cancel: Arc::clone(&cancel),
+            };
+            // catch_unwind: a panic must become an Error event, not a
+            // silent channel close (which the consumer reads as Done).
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                chat_stream_with_history(
+                    &target.host,
+                    target.port,
+                    &target.model,
+                    &history,
+                    &prompt,
+                    target.system.as_deref(),
+                    target.max_tokens,
+                    &mut writer,
+                )
+            }));
+            match result {
+                // User cancel: the writer aborted the stream with
+                // BrokenPipe. Close silently — no Error event.
+                Ok(Err(_)) if cancel.load(Ordering::SeqCst) => {}
+                // A real stream error: surface it; Done never follows Error.
+                Ok(Err(message)) => {
+                    // Best effort: a send failure only means the consumer —
+                    // and the UI behind it — is already gone.
+                    let _ = producer_tx.send(ChatEvent::Error { turn, message });
+                }
+                Ok(Ok(())) => {}
+                // Panic inside the stream call: Error, never a silent Done.
+                Err(_) => {
+                    let _ = producer_tx.send(ChatEvent::Error {
+                        turn,
+                        message: "internal error".into(),
+                    });
+                }
             }
+            // Registry lifecycle: the entry leaves with the producer, so a
+            // later cancel of this finished turn finds nothing.
+            registry
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&turn);
             // writer + producer_tx drop here => the channel closes.
         });
         // Consumer: re-emits in channel order; Done only when no Error was

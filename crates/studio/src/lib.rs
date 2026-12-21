@@ -1,11 +1,14 @@
-//! lmkit-studio command layer: thin ports over lmkit-core for the Server
-//! view and the chat bridge. All environment-derived values are injected
-//! (ServerCmds/ChatCmds fields), so tests never mutate process env. The
-//! `#[tauri::command]` wrappers fill the injections from the real
-//! environment.
+//! lmkit-studio command layer: thin ports over lmkit-core for the Server,
+//! Models, Settings and chat views. All environment-derived values are
+//! injected (ServerCmds/ModelCmds/ChatCmds fields), so tests never mutate
+//! process env. The `#[tauri::command]` wrappers fill the injections from
+//! the real environment.
 
 pub mod chat;
 pub use chat::{ChatBridge, ChatCmds, ChatEvent, ChatRequest, Emitter};
+
+pub mod models;
+pub use models::{ImportRequest, ModelCmds};
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -127,19 +130,21 @@ impl ServerCmds {
     }
 }
 
-/// The Tauri command wrappers for the Server view. They live in a module
-/// because tauri's command macro collides with itself (`#[macro_export]`
-/// vs. the generated re-export) when a `pub` command sits at the lib crate
-/// root; the re-export below keeps the flat `lmkit_studio::server_status`
-/// path for `generate_handler!`.
+/// The Tauri command wrappers for the Server, Models, Settings and chat
+/// views. They live in a module because tauri's command macro collides
+/// with itself (`#[macro_export]` vs. the generated re-export) when a
+/// `pub` command sits at the lib crate root; the re-export below keeps the
+/// flat `lmkit_studio::server_status` path for `generate_handler!`.
 pub mod commands {
     use std::sync::Arc;
 
-    use lmkit_core::supervisor;
+    use lmkit_core::config::{self, FileConfig};
+    use lmkit_core::{openai, supervisor};
     use tauri::Manager as _;
 
     use super::chat::{ChatBridge, ChatCmds, ChatRequest, TauriEmitter};
-    use super::{ServerCmds, ServerStatus};
+    use super::models::ImportRequest;
+    use super::{ModelCmds, ServerCmds, ServerStatus};
 
     /// The Server view's status: running state, pid, effective host/port
     /// and binary.
@@ -167,25 +172,82 @@ pub mod commands {
     }
 
     /// Start one chat turn: resolve host/port/model/system/max_tokens from
-    /// config/env, hand the turn to the managed bridge (which spawns the
-    /// streaming threads), and return the turn id the frontend filters
-    /// streamed events by. `Err` (e.g. the server is not running) surfaces
-    /// to the invoke caller; nothing was spawned then.
+    /// config/env (the request's `model` wins when set), hand the turn to
+    /// the managed bridge (which spawns the streaming threads), and return
+    /// the turn id the frontend filters streamed events by. `Err` (e.g. the
+    /// server is not running) surfaces to the invoke caller; nothing was
+    /// spawned then.
     #[tauri::command]
     pub fn chat_send(app: tauri::AppHandle, req: ChatRequest) -> Result<u32, String> {
         let cmds = ChatCmds::live()?;
-        let turn_target = cmds.effective(None)?;
+        let turn_target = cmds.effective(req.model.as_deref())?;
         let emitter = Arc::new(TauriEmitter(app.clone()));
         app.state::<ChatBridge>()
             .spawn_turn(emitter, &turn_target, &req.prompt, &req.history)
     }
+
+    /// Cancel a running chat turn: the producer aborts the stream, the turn
+    /// ends with `Done`, and the partial text is kept. False when the turn
+    /// is unknown or already finished.
+    #[tauri::command]
+    pub fn chat_cancel(app: tauri::AppHandle, turn: u32) -> Result<bool, String> {
+        Ok(app.state::<ChatBridge>().cancel_turn(turn))
+    }
+
+    /// Models the running server serves (no model resolution: this works
+    /// before any model is registered).
+    #[tauri::command]
+    pub fn chat_models() -> Result<Vec<String>, String> {
+        let cmds = ChatCmds::live()?;
+        let (host, port) = cmds.addr()?;
+        openai::models(&host, port)
+    }
+
+    /// List the local model registry (passthrough to litert-lm).
+    #[tauri::command]
+    pub fn models_list() -> Result<String, String> {
+        ModelCmds::live()?.list()
+    }
+
+    /// Import a model into the registry.
+    #[tauri::command]
+    pub fn models_import(req: ImportRequest) -> Result<String, String> {
+        ModelCmds::live()?.import(&req)
+    }
+
+    /// Rename a registry id.
+    #[tauri::command]
+    pub fn models_rename(old: String, new_id: String) -> Result<String, String> {
+        ModelCmds::live()?.rename(&old, &new_id)
+    }
+
+    /// Delete a model from the registry.
+    #[tauri::command]
+    pub fn models_delete(id: String) -> Result<String, String> {
+        ModelCmds::live()?.delete(&id)
+    }
+
+    /// The Settings view's config (a missing file reads as defaults).
+    #[tauri::command]
+    pub fn settings_get() -> Result<FileConfig, String> {
+        config::load(&config::path(&supervisor::state_dir()?))
+    }
+
+    /// Persist the Settings view's config.
+    #[tauri::command]
+    pub fn settings_save(cfg: FileConfig) -> Result<(), String> {
+        config::save(&config::path(&supervisor::state_dir()?), &cfg)
+    }
 }
 
-pub use commands::{chat_send, server_logs, server_start, server_status, server_stop};
+pub use commands::{
+    chat_cancel, chat_models, chat_send, models_delete, models_import, models_list, models_rename,
+    server_logs, server_start, server_status, server_stop, settings_get, settings_save,
+};
 
-/// Run the desktop app: single instance, the managed chat bridge, the four
-/// Server commands and `chat_send` wired to the Tauri invoke handler, and
-/// the frontend embedded from `web/dist`.
+/// Run the desktop app: single instance, the managed chat bridge, the
+/// Server/Models/Settings commands and the chat commands wired to the
+/// Tauri invoke handler, and the frontend embedded from `web/dist`.
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
@@ -197,7 +259,15 @@ pub fn run() {
             server_start,
             server_stop,
             server_logs,
-            chat_send
+            chat_send,
+            chat_cancel,
+            chat_models,
+            models_list,
+            models_import,
+            models_rename,
+            models_delete,
+            settings_get,
+            settings_save
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
