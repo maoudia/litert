@@ -13,8 +13,8 @@ One line per item; check it off as you go.
 
 - [ ] `cd crates/studio && npm ci && npx tauri build` completes on the
   owner's mac (the build command runs `npm run build` first, so `web/dist`
-  is embedded). Bad: build failure, or a bundle missing from `src-tauri/
-  target/release/bundle/`.
+  is embedded). Bad: build failure, or a bundle missing from
+  `crates/studio/target/release/bundle/`.
 - [ ] Install the `.dmg` (drag to Applications) and launch it. Bad: Gatekeeper
   blocks — unsigned default, right-click → Open (README documents the
   workarounds).
@@ -62,7 +62,7 @@ One line per item; check it off as you go.
 - [ ] Switch tab mid-stream: the conversation and the in-progress turn
   survive the switch. Bad: the stream or conversation resets.
 - [ ] The model picker lists the server's models. Bad: empty picker while the
-  server is up (server down = "default only", that's expected).
+  server is up (server down = "default (config)", that's expected).
 - [ ] Enter sends; Shift+Enter inserts a newline. Bad: either inverted.
 - [ ] Arrow keys (Left/Right, Home/End) move between tabs and activate.
   Bad: focus stuck on one tab.
