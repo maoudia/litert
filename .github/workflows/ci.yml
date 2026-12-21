@@ -113,6 +113,22 @@ jobs:
           name: junit-e2e
           path: crates/studio/e2e/results/junit.xml
           if-no-files-found: ignore
+      # Convert the e2e junit to Allure results so the reports.yml pages job
+      # (downloads allure-results-* with merge-multiple) publishes the e2e
+      # suite next to the unit + mutation results. !cancelled() like above: a
+      # failing e2e run still reaches the report — that is where humans see
+      # why. Playwright's junit shape is plain JUnit XML; the converter handles
+      # it as-is (verified against the produced junit.xml).
+      - name: Convert e2e JUnit to Allure
+        if: ${{ !cancelled() }}
+        working-directory: crates/studio
+        run: node ../../scripts/quality/junit_to_allure.mjs e2e/results/junit.xml allure-results-e2e
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: allure-results-e2e
+          path: crates/studio/allure-results-e2e
+          if-no-files-found: ignore
 
   # RetroBoard pattern (their checks.yml "workflows" job): lint every workflow
   # in the repo. actionlint has no rolling major tag (only v1.x.y), so it is
