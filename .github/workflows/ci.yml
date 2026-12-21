@@ -44,7 +44,9 @@ jobs:
       # job below).
       # crates/core/src/test_io.rs is test scaffolding (failing IO doubles)
       # and is excluded; see README.
-      - run: cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-uncovered-lines 0 --ignore-filename-regex test_io
+      # --show-missing-lines prints nothing on a green run; on a red run it names
+      # the uncovered lines per file in the job log (diagnostic).
+      - run: cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-uncovered-lines 0 --ignore-filename-regex test_io --show-missing-lines
 
   studio:
     timeout-minutes: 45

@@ -256,7 +256,7 @@ process-management failures, is exercised:
 
 ```bash
 cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 \
-  --fail-uncovered-lines 0 --ignore-filename-regex test_io
+  --fail-uncovered-lines 0 --ignore-filename-regex test_io --show-missing-lines
 ```
 
 `crates/core/src/test_io.rs` — failing IO doubles for tests — is excluded as
