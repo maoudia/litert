@@ -308,14 +308,17 @@ fuzz — in the spirit of a RetroBoard-style estate:
   — unit, mutation and, via a cross-run artifact download, the e2e suite
   results in one place. Mutation analysis is `cargo-mutants` on `lmkit-core`
   (v1 scope — the CLI is clap wiring), ratcheted against the floor armed in
-  `.quality/mutation-floor.json` (**0.8702** — 114 of 131 scored mutants
+  `.quality/mutation-floor.json` (**0.8201** — 114 of 139 scored mutants
   caught): a score regression fails the reports run (visible on main, does
-  not block releases), and the floor only ever moves up. The 17 missed
-  mutants are structurally unkillable on the ubuntu runner — 16
-  `#[cfg(windows)]` mutants plus one nanosecond-exact equivalent — and are
+  not block releases). The floor tracks the achievable ceiling — when the
+  estate grows with code that is unkillable on the runner it moves via a
+  ledger ruling (0.8702 → 0.8201: Ruling 8 in the residuals doc), never
+  silently. The 25 missed mutants are structurally unkillable on the ubuntu
+  runner — 24 `#[cfg(windows)]` mutants (16 in `imp` + 8 in
+  `identity_from_query`) plus one nanosecond-exact equivalent — and are
   recorded with their justifications in
   [.quality/MUTATION-RESIDUALS.md](.quality/MUTATION-RESIDUALS.md); a
-  Windows mutation job is the ledgered route to killing the 16 platform
+  Windows mutation job is the ledgered route to killing the 24 platform
   mutants.
 - **Nightly fuzz** — `cargo-fuzz` (nightly toolchain) on the two
   untrusted-input parsers: the SSE delta parser and the config TOML parser
