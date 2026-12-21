@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ChatEvent, ChatRequest, ServerStatus } from "./types";
+import type {
+  ChatEvent,
+  ChatRequest,
+  FileConfig,
+  ImportRequest,
+  ServerStatus,
+} from "./types";
 
 export const serverStatus = () => invoke<ServerStatus>("server_status");
 export const serverStart = () => invoke<number>("server_start");
@@ -12,3 +18,16 @@ export const serverLogs = (lines = 200) => invoke<string>("server_logs", { lines
 export const chatSend = (req: ChatRequest) => invoke<number>("chat_send", { req });
 export const onChatEvent = (callback: (event: ChatEvent) => void) =>
   listen<ChatEvent>("lmkit://chat", (e) => callback(e.payload));
+
+// Models + Settings commands. Tauri 2 camelCases top-level args
+// (`new_id` → `newId`), but struct args keep their own serde casing:
+// `req` is ImportRequest's camelCase, `cfg` keeps FileConfig's snake_case
+// `max_tokens`. Runtime arg mapping is a GUI-smoke item (headless can't
+// verify invoke plumbing).
+export const modelsList = () => invoke<string>("models_list");
+export const modelsImport = (req: ImportRequest) => invoke<string>("models_import", { req });
+export const modelsRename = (old: string, newId: string) =>
+  invoke<string>("models_rename", { old, newId });
+export const modelsDelete = (id: string) => invoke<string>("models_delete", { id });
+export const settingsGet = () => invoke<FileConfig>("settings_get");
+export const settingsSave = (cfg: FileConfig) => invoke<void>("settings_save", { cfg });
