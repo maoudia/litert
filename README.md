@@ -70,7 +70,7 @@ Cargo workspace:
 - `crates/cli` — `lmkit`: the clap command-line tool, a thin shell over
   the core.
 - `crates/studio` — `lmkit-studio`: the Tauri desktop app (M2: Server view,
-  M3: Chat view).
+  M3: Chat view, M4: Models + Settings views).
 
 Both binaries share one core; the CLI and the studio drive the same server
 and the same `~/.lmkit` state.
@@ -80,15 +80,21 @@ and the same `~/.lmkit` state.
 The Tauri desktop app in `crates/studio`. M2 ships the **Server view**:
 a status card (running state, pid, `host:port`, effective binary and its
 source), Start/Stop buttons, and the server log tail with a refresh button.
-M3 adds the **Chat view** with streaming replies. Models and settings land
-in later milestones.
+M3 adds the **Chat view** with streaming replies. M4 adds the **Models
+view** — registry ops (list, import, rename, delete) that pass through to
+`litert-lm` and show its raw output — and the **Settings view**, a
+`config.toml` editor whose Save stays disabled until a load succeeds, so
+a broken file is never overwritten. Chat gains a model picker and a Stop
+button: cancelling aborts the stream at the next token boundary and keeps
+the partial text (the turn ends normally). Imports have no cancel — a
+running import runs to completion.
 
 Dev run (Node.js comes from `mise install`; `mise run setup` first for the
 `litert-lm` venv):
 
 ```bash
-cd crates/studio && npm install   # once
-mise run studio                   # from the repo root; opens the app
+cd crates/studio && npm ci          # once
+mise run studio                     # from the repo root; opens the app
 ```
 
 The Rust side embeds the built frontend (`generate_context!` reads
@@ -97,9 +103,11 @@ The Rust side embeds the built frontend (`generate_context!` reads
 `mise run coverage` build it first automatically — on a fresh clone,
 `cargo test` works with no manual step.
 
-Frontend tests run with vitest (`cd crates/studio && npm test`); the Rust
-command layer with `cargo test -p lmkit-studio`. CI builds and tests the
-app on macOS, Ubuntu and Windows.
+Frontend tests run with vitest (`cd crates/studio && npm test`) and the
+Svelte/TypeScript layer is type-checked with `npm run check`
+(svelte-check); the Rust command layer with `cargo test -p lmkit-studio`.
+CI builds and tests the app — vitest plus svelte-check — on macOS, Ubuntu
+and Windows.
 
 ## Usage
 
