@@ -108,6 +108,34 @@ fn models_import_builds_cli_args() {
 }
 
 #[test]
+fn import_request_pins_camelcase_wire_shape() {
+    // The Tauri wire contract: the JS side sends camelCase keys
+    // (`hfRepo`/`hfToken`) that serde maps onto the snake_case fields.
+    // Removing #[serde(rename_all = "camelCase")] must fail here.
+    // (i) All fields present in camelCase wire form → they land correctly.
+    let full: ImportRequest = serde_json::from_str(
+        r#"{"source":"gemma.litertlm","id":"gemma","hfRepo":"org/repo","hfToken":"tok"}"#,
+    )
+    .unwrap();
+    assert_eq!(full.source, "gemma.litertlm");
+    assert_eq!(full.id.as_deref(), Some("gemma"));
+    assert_eq!(full.hf_repo.as_deref(), Some("org/repo"));
+    assert_eq!(full.hf_token.as_deref(), Some("tok"));
+    // (ii) Optional fields absent → None (source is the only required key).
+    let minimal: ImportRequest = serde_json::from_str(r#"{"source":"phi.litertlm"}"#).unwrap();
+    assert_eq!(minimal.source, "phi.litertlm");
+    assert_eq!(minimal.id, None);
+    assert_eq!(minimal.hf_repo, None);
+    assert_eq!(minimal.hf_token, None);
+    // (iii) Round trip: the struct re-serializes to the camelCase wire
+    // shape (fields in declaration order).
+    assert_eq!(
+        serde_json::to_string(&full).unwrap(),
+        r#"{"source":"gemma.litertlm","id":"gemma","hfRepo":"org/repo","hfToken":"tok"}"#
+    );
+}
+
+#[test]
 fn models_rename_and_delete_args() {
     let dir = tempfile::tempdir().unwrap();
     let cmds = cmds(dir.path(), fake_echo_stdout());

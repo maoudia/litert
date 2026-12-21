@@ -2,7 +2,10 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
-import { serverStatus, serverStart, serverStop, serverLogs, chatSend, chatModels, chatCancel } from "../api";
+import {
+  serverStatus, serverStart, serverStop, serverLogs, chatSend, chatModels, chatCancel,
+  modelsImport, modelsRename, modelsDelete, settingsGet, settingsSave,
+} from "../api";
 
 const mocked = vi.mocked(invoke);
 
@@ -37,5 +40,21 @@ describe("api wrappers", () => {
     expect(mocked).toHaveBeenNthCalledWith(1, "chat_send", { req });
     expect(mocked).toHaveBeenNthCalledWith(2, "chat_models");
     expect(mocked).toHaveBeenNthCalledWith(3, "chat_cancel", { turn: 7 });
+  });
+
+  // The M4 models/settings wire contract: models_import passes the
+  // camelCase ImportRequest through as `{ req }`, rename/delete carry
+  // `{ old, newId }` / `{ id }`, settings_get takes no args and
+  // settings_save the FileConfig as `{ cfg }`.
+  it("models/settings wrappers pin the M4 wire contract", async () => {
+    mocked.mockResolvedValue({} as never);
+    const req = { source: "phi.litertlm", id: "phi", hfRepo: "org/phi", hfToken: "tok" };
+    await modelsImport(req); await modelsRename("old", "new"); await modelsDelete("old");
+    await settingsGet(); await settingsSave({});
+    expect(mocked).toHaveBeenNthCalledWith(1, "models_import", { req });
+    expect(mocked).toHaveBeenNthCalledWith(2, "models_rename", { old: "old", newId: "new" });
+    expect(mocked).toHaveBeenNthCalledWith(3, "models_delete", { id: "old" });
+    expect(mocked).toHaveBeenNthCalledWith(4, "settings_get");
+    expect(mocked).toHaveBeenNthCalledWith(5, "settings_save", { cfg: {} });
   });
 });

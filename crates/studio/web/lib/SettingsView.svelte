@@ -56,16 +56,17 @@ onDestroy(() => clearTimeout(flashTimer));
 
 async function save() {
   if (!loaded || saving) return;
-  // Numeric fields: empty → None; anything that is not a whole, non-negative
-  // number → banner, nothing sent (the Rust side wants u16/u32).
-  const portN = port === "" ? null : Number(port);
-  const tokensN = maxTokens === "" ? null : Number(maxTokens);
-  if (portN !== null && (!Number.isInteger(portN) || portN < 0)) {
-    error = `port: "${port}" is not a whole number`;
+  // Numeric fields: empty (or whitespace-only — Number("  ") would be 0) →
+  // None; anything that is not a whole number in the Rust side's range →
+  // banner, nothing sent (port is a u16, max_tokens a u32).
+  const portN = port.trim() === "" ? null : Number(port.trim());
+  const tokensN = maxTokens.trim() === "" ? null : Number(maxTokens.trim());
+  if (portN !== null && (!Number.isInteger(portN) || portN < 1 || portN > 65535)) {
+    error = `port: "${port.trim()}" must be a whole number from 1 to 65535`;
     return;
   }
-  if (tokensN !== null && (!Number.isInteger(tokensN) || tokensN < 0)) {
-    error = `max_tokens: "${maxTokens}" is not a whole number`;
+  if (tokensN !== null && (!Number.isInteger(tokensN) || tokensN < 1 || tokensN > 4294967295)) {
+    error = `max_tokens: "${maxTokens.trim()}" must be a whole number from 1 to 4294967295`;
     return;
   }
   saving = true;

@@ -10,7 +10,7 @@ use lmkit_core::{config, openai::passthrough_capture, supervisor};
 /// One import request as it arrives on the command wire. The JS side
 /// sends `hfRepo`/`hfToken` (Tauri 2 camelCase convention); serde maps
 /// them onto the snake_case fields.
-#[derive(Clone, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportRequest {
     /// Path to a .litertlm file, or the file name when `hf_repo` is set.
