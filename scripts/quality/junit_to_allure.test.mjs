@@ -1,4 +1,4 @@
-// Tests for junit_to_allure.mjs — run with: node --test scripts/quality/
+// Tests for junit_to_allure.mjs — run with: node --test "scripts/quality/*.test.mjs"
 //
 // The fixture mirrors the JUnit XML that `cargo nextest run --junit` emits:
 // a <testsuites> root, one <testsuite> per test binary/crate, <testcase>
@@ -6,7 +6,7 @@
 // children otherwise.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   mkdtempSync,
   readdirSync,
@@ -167,4 +167,22 @@ test("creates the out dir and exits 0 on an empty (no testcase) junit", (t) => {
 
   run(junit, out); // must not throw => exit 0
   assert.deepEqual(results(out), []);
+});
+
+test("malformed XML: exits 1 with an error message, no stack trace", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "junit-allure-bad-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const junit = join(dir, "junit.xml");
+  // Truncated mid-CDATA: the parser must reject it, not hang or half-write.
+  writeFileSync(
+    junit,
+    `<?xml version="1.0"?>\n<testsuites><testsuite name="x"><testcase name="a"><![CDATA[unclosed`,
+  );
+
+  const r = spawnSync(process.execPath, [SCRIPT, junit, join(dir, "out")], {
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 1, "non-zero exit on malformed XML");
+  assert.match(r.stderr, /error: cannot parse .*junit\.xml: unterminated CDATA/);
+  assert.doesNotMatch(r.stderr + r.stdout, /at \S+\.mjs:\d+/, "no stack trace");
 });

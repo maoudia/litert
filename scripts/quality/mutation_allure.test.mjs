@@ -1,4 +1,4 @@
-// Tests for mutation_allure.mjs — run with: node --test scripts/quality/
+// Tests for mutation_allure.mjs — run with: node --test "scripts/quality/*.test.mjs"
 //
 // Fixture shape is the REAL cargo-mutants 27.1.0 `mutants.out/outcomes.json`
 // (verified against a live bounded run on this repo):

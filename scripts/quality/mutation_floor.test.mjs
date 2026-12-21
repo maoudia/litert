@@ -1,4 +1,4 @@
-// Tests for mutation_floor.mjs — run with: node --test scripts/quality/
+// Tests for mutation_floor.mjs — run with: node --test "scripts/quality/*.test.mjs"
 //
 // Input schema: the REAL cargo-mutants 27.1.0 mutants.out/outcomes.json
 // (see mutation_allure.test.mjs for the shape note).

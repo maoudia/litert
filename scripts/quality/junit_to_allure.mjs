@@ -17,9 +17,11 @@
 //
 // Allure mapping: suite label = enclosing <testsuite> name; feature label =
 // the testcase name's first "::" segment (module), else "general";
-// fullName = "<classname>.<name>"; historyId = sha256(fullName) so Allure
-// history survives reruns; uuid is fresh per result. start/stop are
-// conversion-time milliseconds — JUnit only carries per-test durations, so
+// fullName = "<classname>.<name>"; historyId = sha256(fullName), stable per
+// test identity — cross-run Trends additionally need the previous report's
+// history carried forward (not implemented; future work); uuid is fresh per
+// result. start/stop are conversion-time milliseconds — JUnit only carries
+// per-test durations, so
 // durations are preserved (stop - start = time attribute) but absolute
 // times cluster at conversion.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";

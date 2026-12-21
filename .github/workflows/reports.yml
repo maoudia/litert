@@ -4,11 +4,14 @@ name: Reports
 # re-run the test suite and the mutation analysis against that exact commit,
 # convert the results to Allure, and publish them to GitHub Pages.
 #
-# Safety: this run only checks out and tests the main commit the CI run was
-# for (branches: main below), never PR code; the artifacts and the JUnit /
-# mutation inputs are read-only. The dispatch path re-runs the tests fresh
-# instead of reading artifacts — simpler than artifact plumbing and cheap
-# here, the suites run in ~2 min.
+# Safety: the branches: [main] filter matches the triggering run's HEAD
+# branch, NOT the PR base — a fork PR whose head branch is named main (the
+# default) passes it. The job-level `if:` guards below are what actually keep
+# PR-triggered runs out: they check workflow_run.event == 'push', so only
+# main-push runs (and explicit workflow_dispatch) execute code or publish.
+# The artifacts and the JUnit / mutation inputs are read-only. The dispatch
+# path re-runs the tests fresh instead of reading artifacts — simpler than
+# artifact plumbing and cheap here, the suites run in ~2 min.
 
 on:
   workflow_run:
@@ -40,6 +43,9 @@ jobs:
   tests:
     timeout-minutes: 30
     runs-on: ubuntu-latest
+    # Guard: only run for main-push CI runs or explicit dispatch — never for
+    # a PR-triggered run (see the safety note at the top).
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,6 +109,7 @@ jobs:
   mutation:
     timeout-minutes: 90
     runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -154,8 +161,9 @@ jobs:
   pages:
     needs: [tests, mutation]
     # Publish even when a test job failed: the reports are how humans see
-    # why. Only skip when the triggering CI run was cancelled.
-    if: always() && github.event.workflow_run.conclusion != 'cancelled'
+    # why. Skip PR-triggered runs (see the top-of-file guard) and a
+    # cancelled triggering CI run.
+    if: always() && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push') && github.event.workflow_run.conclusion != 'cancelled'
     timeout-minutes: 15
     runs-on: ubuntu-latest
     permissions:

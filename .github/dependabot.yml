@@ -19,3 +19,12 @@ updates:
       cargo-minor-patch:
         patterns: ["*"]
         update-types: ["patch", "minor"]
+
+  - package-ecosystem: npm
+    directory: "/crates/studio"
+    schedule:
+      interval: weekly
+    groups:
+      npm-minor-patch:
+        patterns: ["*"]
+        update-types: ["patch", "minor"]
