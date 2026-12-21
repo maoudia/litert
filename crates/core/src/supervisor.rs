@@ -517,6 +517,23 @@ mod tests {
         let cfg = crate::config::load(&file).unwrap();
         assert_eq!(cfg.binary.as_deref(), Some("/opt/litert-lm"));
     }
+
+    /// Windows counterpart of `lifecycle_tests::stop_refuses_a_zero_pid_file`:
+    /// the pid-0 guard must reject a corrupt pid file before signalling
+    /// anything. Runs the scenario DIRECTLY — no setsid child: Windows has
+    /// no kill(0)-style group signalling, and even a regressed guard cannot
+    /// cascade (worst case, this test's assertion fails cleanly).
+    #[cfg(windows)]
+    #[test]
+    fn stop_refuses_a_zero_pid_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(pid_file(dir.path()), "0\n").unwrap();
+        let err = stop(dir.path()).unwrap_err();
+        assert!(err.contains("corrupt pid file"), "{err}");
+        // Nothing was signalled and nothing was deleted: the corrupt file
+        // is the owner's to fix (same contract as the unix test).
+        assert!(pid_file(dir.path()).exists());
+    }
 }
 
 /// Lifecycle tests needing real processes: fake `litert-lm` server scripts,

@@ -190,13 +190,23 @@ mod imp {
             let mut len = buf.len() as u32;
             let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
             CloseHandle(handle);
-            if ok == 0 {
-                // Query failed: unknown identity. Return None so the guard
-                // allows the kill (best effort), matching the unix path.
-                return None;
-            }
-            Some(String::from_utf16_lossy(&buf[..len as usize]))
+            identity_from_query(ok != 0, &buf, len as usize)
         }
+    }
+
+    /// Pure decision for the identity query result. Extracted so the failure
+    /// arm is unit-testable on every platform that compiles it — the FFI call
+    /// itself cannot be made to fail deterministically in CI (OpenProcess
+    /// succeeds for the queryable same-user pids a runner has, where the
+    /// query then succeeds too). `len > buf.len()` is a defensive bound (the
+    /// API guarantees len <= capacity on success); None means "unknown
+    /// identity" — the caller treats it as best-effort-kill-allowed, matching
+    /// the unix path.
+    pub(super) fn identity_from_query(ok: bool, buf: &[u16], len: usize) -> Option<String> {
+        if !ok || len > buf.len() {
+            return None;
+        }
+        Some(String::from_utf16_lossy(&buf[..len]))
     }
 
     pub fn detached_spawn(bin: &str, args: &[&str], log_path: &Path) -> io::Result<u32> {
@@ -298,5 +308,46 @@ mod tests {
     fn command_line_lookup_with_missing_tool_is_none() {
         // Exercises the spawn-failure arm of the ps lookup.
         assert!(super::imp::command_line_with("definitely_not_a_command", 1).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn identity_from_query_is_none_when_the_query_fails() {
+        let buf = [0u16; 4];
+        assert_eq!(super::imp::identity_from_query(false, &buf, 0), None);
+        // The short-len case is the one a `||` -> `&&` condition mutant
+        // turns into Some (the second operand alone is false, so `&&`
+        // falls through to the decode).
+        assert_eq!(super::imp::identity_from_query(false, &buf, 2), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn identity_from_query_decodes_a_full_buffer() {
+        // Boundary: len == buf.len() must decode — kills a `>` -> `>=`
+        // condition mutant.
+        let buf = [b'l' as u16, b'm' as u16, b'k' as u16];
+        assert_eq!(
+            super::imp::identity_from_query(true, &buf, buf.len()),
+            Some("lmk".to_string())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn identity_from_query_decodes_a_partial_result() {
+        let buf = [b'l' as u16, b'm' as u16, b'k' as u16];
+        assert_eq!(
+            super::imp::identity_from_query(true, &buf, 2),
+            Some("lm".to_string())
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn identity_from_query_rejects_an_over_capacity_len() {
+        // Defensive bound: len > buf.len() is None, never a panic.
+        let buf = [0u16; 2];
+        assert_eq!(super::imp::identity_from_query(true, &buf, 3), None);
     }
 }
