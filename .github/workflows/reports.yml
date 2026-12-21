@@ -202,10 +202,17 @@ jobs:
         with:
           ref: ${{ github.event.workflow_run.head_sha || inputs.sha }}
           persist-credentials: false
+      # Download each result set into its OWN directory, then merge explicitly
+      # below. Merging in place (merge-multiple + a second single-artifact
+      # download into the same path) once left `allure generate` — which reads
+      # its results directory NON-recursively — seeing only one set: an
+      # e2e-only report published while the unit+mutation downloads logged
+      # success. Separate dirs + an explicit recursive merge remove the
+      # ambiguity, and the verify step makes any future silent miss loud.
       - uses: actions/download-artifact@v8
         with:
           pattern: allure-results-*
-          path: allure-results
+          path: results-same-run
           merge-multiple: true
       # e2e results live in the triggering CI run — cross-run download needs
       # an explicit token + run-id (the default client is run-scoped and would
@@ -216,9 +223,30 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: allure-results-e2e
-          path: allure-results
+          path: results-e2e
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
+      - name: Merge result sets + verify completeness
+        run: |
+          set -euo pipefail
+          mkdir -p allure-results
+          # Recursive find copes with whatever nesting each download produced;
+          # cp flattens every result into the one directory allure generate reads.
+          for d in results-same-run results-e2e; do
+            if [ -d "$d" ]; then
+              find "$d" -name '*.json' -exec cp -f {} allure-results/ \;
+            fi
+          done
+          n=$(find allure-results -maxdepth 1 -name '*-result.json' | wc -l | tr -d ' ')
+          echo "merged $n result files into allure-results/"
+          # The unit suite alone is ~170 tests. Far below 100 on a workflow_run
+          # trigger means a result set went missing — fail loudly instead of
+          # publishing a partial report (the e2e-only bug this replaces).
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ] && [ "$n" -lt 100 ]; then
+            echo "::error::only $n result files merged — a result set is missing"
+            find results-same-run results-e2e 2>/dev/null | head -40
+            exit 1
+          fi
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
