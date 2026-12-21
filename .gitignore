@@ -6,3 +6,9 @@ crates/studio/gen/
 crates/studio/icon-src.png
 crates/studio/icons/android/
 crates/studio/icons/ios/
+
+# flatpak local builds (the release workflow builds these in CI)
+/.flatpak-builder/
+/build/
+/repo/
+/lmkit-studio-*.flatpak

@@ -109,6 +109,44 @@ Svelte/TypeScript layer is type-checked with `npm run check`
 CI builds and tests the app — vitest plus svelte-check — on macOS, Ubuntu
 and Windows.
 
+## Packaging & releases
+
+The release workflow is tag-triggered: pushing a `v*` tag (the owner tags,
+e.g. `v0.2.0`) builds everything and attaches it to the GitHub Release:
+
+| Platform | CLI | LMKit Studio |
+|---|---|---|
+| macOS (arm64 + x86_64) | `lmkit-<target>` | `lmkit-studio-<target>.dmg` |
+| Linux x86_64 | `lmkit-x86_64-unknown-linux-gnu` | `.deb` + `.AppImage` + `lmkit-studio-x86_64.flatpak` |
+| Windows x86_64 | `lmkit-x86_64-pc-windows-msvc.exe` | `.msi` + `-setup.exe` (NSIS) |
+
+The bundles are **unsigned**:
+
+- **macOS / Gatekeeper:** right-click **LMKit Studio.app** → **Open**, or
+  `xattr -d com.apple.quarantine "/Applications/LMKit Studio.app"`.
+- **Windows / SmartScreen:** **More info** → **Run anyway**.
+
+Install:
+
+- macOS: open the `.dmg` and drag the app to Applications.
+- Linux: install the `.deb` with your package manager, or run the
+  `.AppImage` (`chmod +x` first), or
+  `flatpak install --user ./lmkit-studio-x86_64.flatpak` (pulls the GNOME 51
+  runtime from Flathub). The flatpak sandbox does not carry the `litert-lm`
+  server itself: start it on the host (`lmkit start`) and the app connects
+  to it at the default `127.0.0.1:9379`.
+- Windows: run the `.msi` or the `-setup.exe`.
+
+Flatpak local build (same bundle the release job produces):
+
+```bash
+cd crates/studio && npm ci && npm run build && cd ../..   # frontend is embedded
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak-builder --user --repo=repo build flatpak/com.github.maoudia.lmkit.studio.yml
+flatpak build-bundle repo lmkit-studio-x86_64.flatpak com.github.maoudia.lmkit.studio \
+  --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+```
+
 ## Usage
 
 ```bash
@@ -150,8 +188,8 @@ mise run coverage   # cargo llvm-cov gate
 ```
 
 CI runs fmt/clippy/test/coverage on macOS, Ubuntu, and Windows; tagging `v*`
-publishes release binaries (macOS arm64/x86_64, Linux x86_64, Windows
-x86_64) to GitHub Releases.
+publishes the CLI binaries, the LMKit Studio bundles and a Flatpak bundle to
+GitHub Releases — see [Packaging & releases](#packaging--releases).
 
 Coverage is gated at **100% of functions and ≥99% of lines**
 (`crates/core/src/test_io.rs` — failing IO doubles for tests — is excluded). Every error

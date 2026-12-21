@@ -40,8 +40,117 @@ jobs:
           name: lmkit-${{ matrix.target }}
           path: lmkit-${{ matrix.target }}*
 
+  # LMKit Studio bundles: same 4-target matrix as the CLI build; the staged
+  # files feed the release job's dist/* merge like the CLI artifacts do.
+  studio-bundle:
+    # The tauri bundler's rpm step has a history of pathologically slow
+    # compression on GH runners (tauri#11478, tauri#15698); fail loudly
+    # instead of running for hours if that regresses.
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            os: macos-latest
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Linux WebKit deps
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      # beforeBuildCommand runs the vite build; targets "all" -> platform
+      # default bundle formats.
+      - name: Build bundles
+        working-directory: crates/studio
+        run: npx tauri build --target ${{ matrix.target }}
+      - name: Stage bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          bundle="crates/studio/target/${{ matrix.target }}/release/bundle"
+          case "${{ matrix.target }}" in
+            *apple-darwin*)
+              # dmg only — the .app dir stays behind.
+              cp "$bundle"/dmg/*.dmg "dist/lmkit-studio-${{ matrix.target }}.dmg"
+              ;;
+            *windows*)
+              cp "$bundle"/msi/*.msi "dist/lmkit-studio-${{ matrix.target }}.msi"
+              cp "$bundle"/nsis/*.exe "dist/lmkit-studio-${{ matrix.target }}-setup.exe"
+              ;;
+            *linux*)
+              cp "$bundle"/deb/*.deb "dist/lmkit-studio-${{ matrix.target }}.deb"
+              cp "$bundle"/appimage/*.AppImage "dist/lmkit-studio-${{ matrix.target }}.AppImage"
+              ;;
+            *)
+              echo "unsupported target: ${{ matrix.target }}" >&2
+              exit 1
+              ;;
+          esac
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lmkit-studio-${{ matrix.target }}
+          path: dist/*
+
+  # Flatpak bundle. NO continue-on-error: a broken flatpak build must fail
+  # the release loudly; the README documents the local build fallback.
+  flatpak:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The manifest sources the working tree; the embedded frontend must
+      # exist before flatpak-builder copies it (see the manifest comment).
+      - name: Frontend
+        working-directory: crates/studio
+        run: |
+          npm ci
+          npm run build
+      - name: Ensure flatpak tooling
+        run: |
+          if ! command -v flatpak >/dev/null 2>&1 || ! command -v flatpak-builder >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y flatpak flatpak-builder
+          fi
+          flatpak --version
+          flatpak-builder --version
+      - name: Build flatpak bundle
+        run: |
+          set -euo pipefail
+          sudo flatpak remote-add --if-not-exists --system flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          # Runtime, SDK and the rust extension pre-installed (GNOME 51 <->
+          # freedesktop 26.08) so the build is deterministic — see the
+          # manifest comment for how the versions were verified.
+          sudo flatpak install --system -y flathub \
+            org.gnome.Platform//51 org.gnome.Sdk//51 \
+            org.freedesktop.Sdk.Extension.rust-stable//26.08
+          flatpak-builder --repo=repo build flatpak/com.github.maoudia.lmkit.studio.yml
+          # --runtime-repo embeds the flathub origin so the bundle installs
+          # on machines without a flathub remote configured.
+          flatpak build-bundle repo lmkit-studio-x86_64.flatpak com.github.maoudia.lmkit.studio \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lmkit-studio-flatpak
+          path: lmkit-studio-x86_64.flatpak
+
   release:
-    needs: build
+    needs: [build, studio-bundle, flatpak]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

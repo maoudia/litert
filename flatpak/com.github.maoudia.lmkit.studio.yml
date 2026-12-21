@@ -1,0 +1,82 @@
+# LMKit Studio — flatpak manifest.
+#
+# Runtime choice — verified 2026-12-21:
+#   org.gnome.Platform/SDK 51 is the current stable GNOME runtime: GNOME 51.0
+#   shipped 2026-09-16 and GNOME 52.0 is not due until 2027-03-17
+#   (https://release.gnome.org/calendar). The 51 SDK carries WebKitGTK with
+#   the webkit2gtk-4.1 API this Tauri app links against:
+#   elements/sdk/webkit2gtk-4.1.bst exists in gnome-build-meta's gnome-51
+#   branch (checked 2026-12-21 via the GitLab API:
+#   https://gitlab.gnome.org/GNOME/gnome-build-meta). The Tauri v2 flatpak
+#   docs and several GNOME 51 rust/Tauri apps on Flathub pin the same
+#   combination.
+#
+#   The rust toolchain comes from the rust-stable SDK extension. GNOME 51 is
+#   based on freedesktop-sdk 26.08, so the extension branch is 26.08
+#   (org.freedesktop.Sdk.Extension.rust-stable//26.08 — the same alignment
+#   documented by the published typst-ide and butter flatpaks). flatpak-
+#   builder resolves sdk-extensions from the SDK's extension point on its
+#   own, but the release workflow pre-installs it explicitly for
+#   determinism.
+#
+# Build model: the frontend (crates/studio/web/dist, gitignored) is built on
+# the host first — `cd crates/studio && npm ci && npm run build` — and the
+# working tree is fed in as a dir source; inside the sandbox only cargo runs
+# (no node needed). Cargo fetches crates over the network (versions pinned
+# by Cargo.lock, --locked), hence the module's --share=network build-arg —
+# the build sandbox has no network by default. This is not a Flathub
+# submission manifest (no vendored/offline sources, no metainfo); the README
+# documents the local build fallback.
+
+id: com.github.maoudia.lmkit.studio
+runtime: org.gnome.Platform
+runtime-version: "51"
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: lmkit-studio
+
+finish-args:
+  # The app talks to the LiteRT-LM server over 127.0.0.1; flatpak isolates
+  # the network by default, so share it (the server runs on the host).
+  - --share=network
+  # Standard WebKitGTK/GTK display + rendering permissions (Tauri flatpak docs).
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --share=ipc
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+
+modules:
+  - name: lmkit-studio
+    buildsystem: simple
+    build-options:
+      # cargo fetch needs network inside the build sandbox.
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/lmkit-studio/cargo
+    build-commands:
+      - cargo fetch --locked --manifest-path Cargo.toml --verbose
+      - cargo build --release --locked -p lmkit-studio
+      - install -Dm755 target/release/lmkit-studio "${FLATPAK_DEST}/bin/lmkit-studio"
+      - install -Dm644 flatpak/com.github.maoudia.lmkit.studio.desktop "${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop"
+      - install -Dm644 crates/studio/icons/icon.png "${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/${FLATPAK_ID}.png"
+    sources:
+      # The working tree (frontend dist included — build it first); skip the
+      # heavy and irrelevant directories.
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - .github
+          - .superpowers
+          - .venv
+          - target
+          - dist
+          - build
+          - repo
+          - .flatpak-builder
+          - crates/studio/node_modules

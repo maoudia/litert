@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=LMKit Studio
+Comment=Run, chat with and manage LiteRT-LM models from one desktop
+Exec=lmkit-studio
+Icon=com.github.maoudia.lmkit.studio
+Terminal=false
+Categories=DeveloperTool;
