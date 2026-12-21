@@ -47,6 +47,20 @@ jobs:
       # --show-missing-lines prints nothing on a green run; on a red run it names
       # the uncovered lines per file in the job log (diagnostic).
       - run: cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-uncovered-lines 0 --ignore-filename-regex test_io --show-missing-lines
+      # Diagnostic on a red gate: re-report the SAME coverage data as lcov
+      # (no re-run) and upload it — --show-missing-lines lists only some
+      # files, lcov gives every zero-hit line (DA: records) for offline
+      # analysis. failure()-gated: green runs produce no artifact.
+      - name: Coverage detail (lcov)
+        if: failure()
+        run: cargo llvm-cov report -p lmkit-core -p lmkit-cli --ignore-filename-regex test_io --lcov --output-path lcov-diag.info
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: lcov-coverage-${{ matrix.os }}
+          path: lcov-diag.info
+          if-no-files-found: ignore
+          retention-days: 7
 
   studio:
     timeout-minutes: 45
