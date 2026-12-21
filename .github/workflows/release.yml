@@ -134,7 +134,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          target_dir="crates/studio/target/${{ matrix.target }}/release"
+          # Workspace-root target dir: lmkit-studio is a workspace member, so
+          # cargo/tauri (run from crates/studio) writes to the SHARED workspace
+          # target/ — not crates/studio/target/. Searching the latter found
+          # nothing and failed blind for both the linux .deb and the macos .dmg.
+          target_dir="target/${{ matrix.target }}/release"
           # Locate each bundle wherever tauri placed it — the bundle/ layout
           # has shifted across tauri versions and targets, and a hardcoded
           # bundle/dmg/*.dmg once failed blind (no dmg at the expected path,
