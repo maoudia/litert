@@ -71,20 +71,24 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest@0.9.154
-      # Prove the converters in CI before using them (16 node:test cases).
+      # Prove the converters in CI before using them (node:test suite).
       # Keep the quoted glob: the directory form does not work on node 22/26.
       - name: Converter self-tests
         run: node --test "scripts/quality/*.test.mjs"
       # nextest emits JUnit only from a config profile (no --junit flag);
       # generate the config inline instead of committing a .config/nextest.toml
-      # that would change local runs. report-skipped = "all" needs
-      # nextest >= 0.9.143.
+      # that would change local runs.
+      # KEEP THE JUNIT PATH ABSOLUTE — do not "clean it up": nextest 0.9.154
+      # resolves a relative junit path under target/nextest/default/, not the
+      # repo root, so the converter below would not find it. The unquoted heredoc
+      # delimiter expands $GITHUB_WORKSPACE (the only $ in the heredoc body).
+      # Also: `report-skipped` is not a valid key in nextest 0.9.154 — it is
+      # warned as unknown and silently dropped, so it is not used here.
       - name: Unit tests (nextest, JUnit via generated config)
         run: |
-          cat > nextest-junit.toml <<'EOF'
+          cat > nextest-junit.toml <<EOF
           [profile.default.junit]
-          path = "junit.xml"
-          report-skipped = "all"
+          path = "$GITHUB_WORKSPACE/junit.xml"
           EOF
           cargo nextest run --workspace --config-file nextest-junit.toml
       # always: junit.xml must reach the report even when tests fail — the
@@ -131,7 +135,16 @@ jobs:
       # is no --output-json; -o <dir> writes <dir>/mutants.out/outcomes.json,
       # the file the converters consume.
       - name: Mutation analysis
-        run: cargo mutants --dir crates/core/src -j 4 --timeout 60 -o mutation-out
+        run: |
+          cargo mutants --dir crates/core/src -j 4 --timeout 60 -o mutation-out || {
+            code=$?
+            # exit 3 = surviving mutants (observed with cargo-mutants 27.1.0); the floor
+            # ratchet below is the gate — survivors are the status quo, not a failure.
+            [ "$code" -eq 3 ] || exit "$code"
+          }
+          # Crash detector: a crashed run leaves no outcomes file; the convert step would
+          # fail on ENOENT anyway, but this makes the failure explicit here.
+          test -f mutation-out/mutants.out/outcomes.json
       # always: a floor regression (next step) must still leave the Allure
       # results and the raw outcomes for the report.
       - name: Convert mutation results to Allure
