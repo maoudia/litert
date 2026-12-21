@@ -114,23 +114,34 @@ mod tests {
         file.write_all(b"old line\n").unwrap(); // before the seek-to-end
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
-        // Flip the stop flag from another thread, after the new line lands.
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(450));
-            stop_flag.store(true, Ordering::SeqCst);
-        });
-        // Append a new line shortly after follow starts.
+        // ONE helper thread: append the new line, let the follower's 200ms
+        // poll cycle pick it up, then flip stop. The previous two-sleep
+        // design (appender at +25ms, stopper at +450ms) raced on loaded
+        // runners — an append landing before follow()'s seek-to-end is
+        // skipped as "already at end" — and the appender's swallowed
+        // result (`let _ =`) made a failed append look identical.
         let append_path = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(25));
+            // Give follow() (called immediately after this spawn) room to
+            // open and seek to end BEFORE the append lands.
+            std::thread::sleep(Duration::from_millis(100));
             use std::io::Write as _;
-            let _ = std::fs::OpenOptions::new()
+            let result = std::fs::OpenOptions::new()
                 .append(true)
                 .open(&append_path)
-                .and_then(|mut f| f.write_all(b"new line\n"));
+                .and_then(|mut f| f.write_all(b"new line\n").and_then(|_| f.flush()));
+            tx.send(result).unwrap();
+            // 700ms >= 3 full poll cycles: the follower has read the line
+            // long before stop flips.
+            std::thread::sleep(Duration::from_millis(700));
+            stop_flag.store(true, Ordering::SeqCst);
         });
         let mut out = Vec::new();
         follow(&path, &mut out, &stop).unwrap();
+        // The append must have succeeded — a swallowed error here is what
+        // made the old failure mode indistinguishable from a product bug.
+        rx.recv().unwrap().unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("new line"), "got: {out}");
         assert!(!out.contains("old line"), "follow starts at end: {out}");
