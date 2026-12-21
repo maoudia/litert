@@ -52,7 +52,7 @@ jobs:
             *windows*) exe=".exe" ;;
           esac
           cp "target/${{ matrix.target }}/release/lmkit$exe" "lmkit-${{ matrix.target }}$exe"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lmkit-${{ matrix.target }}
           path: lmkit-${{ matrix.target }}*
@@ -127,7 +127,7 @@ jobs:
               ;;
           esac
           ls -la dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lmkit-studio-${{ matrix.target }}
           path: dist/*
@@ -179,7 +179,7 @@ jobs:
           # on machines without a flathub remote configured.
           flatpak build-bundle repo lmkit-studio-x86_64.flatpak com.github.maoudia.lmkit.studio \
             --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: lmkit-studio-flatpak
           path: lmkit-studio-x86_64.flatpak

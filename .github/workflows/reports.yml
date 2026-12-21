@@ -100,13 +100,13 @@ jobs:
       - name: Convert JUnit to Allure
         if: always()
         run: node scripts/quality/junit_to_allure.mjs junit.xml allure-results-unit
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: junit.xml
           path: junit.xml
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: allure-results-unit
@@ -160,14 +160,14 @@ jobs:
       # first main run; the workflow never creates it.
       - name: Mutation floor ratchet
         run: node scripts/quality/mutation_floor.mjs mutation-out/mutants.out/outcomes.json .quality/mutation-floor.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: allure-results-mutation
           path: allure-results-mutation
           retention-days: 14
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: mutants.json
