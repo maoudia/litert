@@ -1,6 +1,6 @@
 [package]
 name = "lmkit-cli"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Start, stop, monitor and chat with the LiteRT-LM server"
 license = "MIT"
@@ -13,7 +13,7 @@ name = "lmkit"
 path = "src/main.rs"
 
 [dependencies]
-lmkit-core = { path = "../core", version = "0.2.0" }
+lmkit-core = { path = "../core", version = "0.3.0" }
 clap = { workspace = true }
 clap_complete = { workspace = true }
 
