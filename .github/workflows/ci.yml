@@ -76,6 +76,44 @@ jobs:
       - run: cargo clippy -p lmkit-studio --all-targets -- -D warnings
       - run: cargo test -p lmkit-studio
 
+  # Headless e2e: the BUILT frontend (web/dist via vite preview) in real
+  # Chromium against the mock Tauri bridge (crates/studio/e2e) — the app
+  # logic is real, only the Tauri boundary is mocked. The README screenshots
+  # (docs/screenshots) are produced by e2e/capture.mjs and committed by hand;
+  # they are not regenerated here.
+  e2e:
+    name: E2E (Playwright, Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # The browser download is ~150MB; cache it keyed by the lockfile so a
+      # dependency bump re-downloads and everything else reuses.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('crates/studio/package-lock.json') }}
+      - name: Build frontend, install Chromium, run specs
+        working-directory: crates/studio
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+          npm run e2e
+      # !cancelled() so a failing run still uploads its junit report.
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-e2e
+          path: crates/studio/e2e/results/junit.xml
+          if-no-files-found: ignore
+
   # RetroBoard pattern (their checks.yml "workflows" job): lint every workflow
   # in the repo. actionlint has no rolling major tag (only v1.x.y), so it is
   # pinned by version tag and Dependabot keeps it current; zizmor comes from

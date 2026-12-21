@@ -3,6 +3,9 @@
 crates/studio/node_modules/
 crates/studio/web/dist/
 crates/studio/gen/
+# Playwright e2e artifacts (results/junit.xml, trace dumps on failure)
+crates/studio/e2e/results/
+crates/studio/test-results/
 crates/studio/icon-src.png
 crates/studio/icons/android/
 crates/studio/icons/ios/
