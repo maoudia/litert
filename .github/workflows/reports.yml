@@ -14,7 +14,11 @@ name: Reports
 # artifact plumbing and cheap here, the suites run in ~2 min.
 
 on:
-  workflow_run:
+  # zizmor: the run only reads repository state (the test artifacts and the
+  # commit of main) and never code from a pull request — the job-level guards
+  # below check workflow_run.event == 'push', so only main-push runs execute
+  # anything (a fork PR whose head branch is named main is filtered by that).
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [CI]
     types: [completed]
     branches: [main]
@@ -207,6 +211,16 @@ jobs:
         run: |
           curl -sSLo allure.zip https://repo1.maven.org/maven2/io/qameta/allure/allure-commandline/2.46.2/allure-commandline-2.46.2.zip
           unzip -q allure.zip
+      # Carry the previous report's history forward so Allure Trends works
+      # across deploys: the deployed site serves the history at its root
+      # (history/history.jsonl). The first run (or a failed fetch) simply has
+      # no history to carry — the report still generates.
+      - name: Fetch previous Allure history
+        run: |
+          mkdir -p allure-results/history
+          curl -sf https://maoudia.github.io/litertlm-tools/history/history.jsonl \
+            -o allure-results/history/history.jsonl \
+            || echo "::notice::no previous Allure history (first run or fetch failed)"
       - name: Generate site
         run: allure-2.46.2/bin/allure generate allure-results -o site --clean
       - uses: actions/upload-pages-artifact@v5

@@ -1,0 +1,99 @@
+name: Security
+
+# Security stack (RetroBoard pattern, adapted for a Rust workspace):
+# - CodeQL for Rust: GA since 2025-10-14, build-mode `none` — CodeQL extracts
+#   from source via rust-analyzer (build scripts/macros only), no full build;
+#   the runner requirement (rustup + cargo) is preinstalled on ubuntu-latest.
+# - cargo-deny: the license/ban/advisory/source policy of deny.toml.
+# - cargo-audit: the RustSec advisory gate on the lockfile.
+# - dependency-review on PRs + an OSV scan of both lockfiles (Cargo.lock and
+#   the studio frontend's package-lock.json). RetroBoard's OSV report script
+#   is Node-specific; the table output below is the adaptation.
+# Note: code scanning must be enabled for the repository (Settings → Code
+# security and analysis); the first analyze run fails loudly if it is not.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 4 * * 1'
+  # By hand. (RetroBoard also dispatches this from its release workflow on the
+  # release branch to feed required checks; this repo has no rulesets, so the
+  # dispatch path is not needed.)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  codeql:
+    name: CodeQL (Rust)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    # Fork PRs get a read-only token: the SARIF upload of analyze would fail.
+    # The analysis still runs on main pushes, same-repo PRs and the weekly cron.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: rust
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v4
+
+  audit:
+    name: cargo-deny + cargo-audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-audit
+      - name: cargo deny (licenses, bans, advisories, sources)
+        run: cargo deny check
+      - name: cargo audit (RustSec)
+        run: cargo audit
+
+  # Only meaningful on a pull request: it reviews the dependency diff of the PR.
+  dependency-review:
+    name: Dependency review
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@v5
+        with:
+          fail-on-severity: high
+          deny-licenses: GPL-2.0-only, SSPL-1.0, BUSL-1.1
+
+  osv:
+    name: OSV scanner
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # No rolling v2 major tag exists for this action; version tag + Dependabot.
+      # continue-on-error: findings are a triage signal here — the gates are
+      # cargo-deny/cargo-audit above (same posture as RetroBoard's osv job).
+      - uses: google/osv-scanner-action/osv-scanner-action@v2.8.0
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --lockfile=Cargo.lock
+            --lockfile=crates/studio/package-lock.json

@@ -1,7 +1,9 @@
 version: 2
 updates:
   # Weekly updates; patch+minor grouped into one PR per ecosystem, majors
-  # stay individual. No automerge — updates are reviewed like any PR.
+  # stay individual. This bot's patch/minor PRs are squash-merged by
+  # dependabot-automerge.yml once their checks are green; everything else
+  # (majors, failed checks) is reviewed like any PR.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

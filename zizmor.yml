@@ -1,0 +1,14 @@
+# zizmor config.
+#
+# Repo convention: actions are referenced by version tag and kept current by
+# Dependabot's github-actions ecosystem — NOT SHA-pinned (RetroBoard SHA-pins;
+# this repo deliberately does not, the choice is documented in the estate
+# batch). The default unpinned-uses policy demands SHA pins on everything;
+# this relaxes it to ref-pin: every `uses:` must carry an explicit ref (tag or
+# SHA), but a moving tag is acceptable — that IS the convention. Re-pin to
+# hash-pin here if the convention ever changes.
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": ref-pin

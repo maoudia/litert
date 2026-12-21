@@ -1,0 +1,72 @@
+name: Release please
+
+# Automated SemVer releases from Conventional Commits (RetroBoard pattern).
+# 1. Runs when CI finishes on main (or by hand).
+# 2. Gate: the CI run that just completed on main must have succeeded — the
+#    workflow_run conclusion IS the gate (a red CI run never gets here), and
+#    the job-level `if` below keeps PR-triggered runs out (the branches filter
+#    matches the head branch, which a fork PR named main could spoof).
+# 3. release-please opens or updates the "chore(main): release X.Y.Z" PR:
+#    version bumps in every file that carries the version (see
+#    release-please-config.json) + CHANGELOG.md. Cargo.lock is NOT part of the
+#    PR — cargo refreshes it on the next build and CI has no --locked gate.
+# 4. When that PR merges, CI runs again on main and this workflow runs again:
+#    release-please tags vX.Y.Z and creates the GitHub Release with the
+#    changelog section.
+# 5. THE TAG TRAP: the tag and the Release were created with GITHUB_TOKEN, and
+#    events created with GITHUB_TOKEN do not start other workflows — the
+#    tag-based release.yml never fires for them. So every step lives in this
+#    file: after the action creates a release, this workflow dispatches
+#    release.yml with that tag (its workflow_dispatch input) so the binaries
+#    get built and attached. release-smoke.yml then verifies the result.
+on:
+  # zizmor: the run only reads repository state (the manifest, the commits of
+  # main) and the API; it never checks out or runs code from a pull request.
+  # The gate checks the real main commit, whatever branch name triggered this.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Version, changelog, tag and release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only main-push CI runs (never a PR-triggered run — see the safety note
+    # above) and only when that CI run succeeded.
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write # to dispatch release.yml with the new tag
+    steps:
+      # Major tag per repo convention (RetroBoard SHA-pins; this repo uses
+      # tags + Dependabot). The action reads the config/manifest through the
+      # API — no checkout needed (same shape as RetroBoard's release job).
+      - name: Open or update the release PR, or tag and release
+        id: rp
+        uses: googleapis/release-please-action@v5
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      # Fires only when the action just created the GitHub Release (the tag
+      # flow), not when it only opened/updated the release PR.
+      - name: Dispatch the Release workflow for the new tag
+        if: steps.rp.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rp.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          echo "release $TAG created; dispatching release.yml to build and attach the binaries"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f tag="$TAG"

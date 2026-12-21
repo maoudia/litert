@@ -1,0 +1,64 @@
+# cargo-deny policy for the lmkit workspace — checked in CI by security.yml
+# (`cargo deny check`).
+#
+# STARTING POLICY, deliberately permissive. The allow list is the agreed
+# starting set plus the two expressions the tree actually pulled in beyond it
+# (verified locally with cargo-deny 0.22.3: Apache-2.0 WITH LLVM-exception
+# under the tauri/gtk build-dep tree, and CDLA-Permissive-2.0 for the
+# webpki-roots certificate DATA). A few entries (BSL-1.0, BSD-2-Clause,
+# OpenSSL, Unicode-DFS-2016) are not yet encountered — headroom for future
+# dependencies; cargo-deny warns about them until they are. Tighten the list
+# deliberately from here; never widen it silently.
+
+# The four targets this workspace ships (release.yml's matrix): advisory,
+# license and ban checks resolve the dependency graph per target, so the
+# Windows/Linux-only crates are covered too.
+[graph]
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+]
+
+[advisories]
+# Default posture: any known vulnerability in the tree fails the check.
+ignore = []
+
+[bans]
+# Duplicates across the tree are a warning here (the tauri tree is deep), not
+# a failure — triage them, don't gate on them yet.
+multiple-versions = "warn"
+wildcards = "allow"
+highlight = "all"
+skip = []
+skip-tree = []
+
+[licenses]
+allow = [
+    "0BSD",
+    # The LLVM-exception variant: the LLVM-backed stack under the tauri/gtk
+    # build-dependency tree (target-lexicon via cfg-expr).
+    "Apache-2.0 WITH LLVM-exception",
+    "Apache-2.0",
+    "BSL-1.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    # webpki-roots ships the Mozilla root certificates as DATA under this
+    # permissive data license (ureq's TLS root store).
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "OpenSSL",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+]
+confidence-threshold = 0.8
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

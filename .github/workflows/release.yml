@@ -3,6 +3,14 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # release-please.yml dispatches this workflow with the tag it just created:
+  # the tag and the GitHub Release were made with GITHUB_TOKEN, which starts no
+  # workflow, so the tag-push trigger above never fires for them.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to build and release (set by release-please.yml)
+        required: true
 
 permissions:
   contents: read
@@ -28,6 +36,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # On a tag push github.ref IS the tag; a dispatch carries it in the input.
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -66,10 +78,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # On a tag push github.ref IS the tag; a dispatch carries it in the input.
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - uses: actions/setup-node@v7
+      # zizmor: ignore[cache-poisoning] — tag pushes only (maintainer-created
+      # tags) and setup-node has no cache: input, so nothing persists between
+      # runs to poison; npm ci fetches fresh.
+      - uses: actions/setup-node@v7 # zizmor: ignore[cache-poisoning]
         with:
           node-version: 22
       - name: Install frontend deps
@@ -120,7 +139,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v7
+        with:
+          # On a tag push github.ref IS the tag; a dispatch carries it in the input.
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+      # zizmor: ignore[cache-poisoning] — tag pushes only (maintainer-created
+      # tags) and setup-node has no cache: input, so nothing persists between
+      # runs to poison; npm ci fetches fresh.
+      - uses: actions/setup-node@v7 # zizmor: ignore[cache-poisoning]
         with:
           node-version: 22
       # The manifest sources the working tree; the embedded frontend must
@@ -169,6 +195,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      # zizmor: ignore[superfluous-actions] — kept deliberately: it reuses the
+      # release release-please already created (tag_name may point at an
+      # existing release) and keeps its changelog body while attaching the
+      # binaries; `gh release upload` would not create the release when the
+      # dispatch runs standalone (tag push without release-please).
+      - uses: softprops/action-gh-release@v2 # zizmor: ignore[superfluous-actions]
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: dist/*

@@ -1,0 +1,101 @@
+name: Release smoke
+
+# The release pipeline's seatbelt (adapted from RetroBoard's production smoke):
+# after the Release workflow completes, download the published assets, verify
+# the full expected set exists and is non-empty, and RUN the Linux CLI binary.
+# This has never run on a real tag — the first real release is its verification.
+on:
+  # zizmor: the run only reads repository state (the release assets of the tag
+  # the Release workflow just published); nothing of a pull request is checked
+  # out or run — there is not even a checkout step.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to smoke (e.g. v0.3.0)
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only after a successful Release run (or by hand with an explicit tag).
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    steps:
+      - name: Resolve the tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TAG_INPUT: ${{ inputs.tag }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            tag="$TAG_INPUT"
+          elif [[ "$HEAD_BRANCH" == v* ]]; then
+            # A tag-push run of the Release workflow carries the tag in the head branch.
+            tag="$HEAD_BRANCH"
+          else
+            # A dispatched run (release-please.yml dispatches Release with
+            # --ref main): the head branch carries no tag, and the Release
+            # workflow just published the newest release of the repository.
+            tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          fi
+          echo "smoking $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Download and verify the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets
+          # The expected set, built from release.yml's staging logic:
+          # 4 CLI binaries + 6 studio bundles + 1 flatpak bundle.
+          expected=(
+            lmkit-aarch64-apple-darwin
+            lmkit-x86_64-apple-darwin
+            lmkit-x86_64-unknown-linux-gnu
+            lmkit-x86_64-pc-windows-msvc.exe
+            lmkit-studio-aarch64-apple-darwin.dmg
+            lmkit-studio-x86_64-apple-darwin.dmg
+            lmkit-studio-x86_64-unknown-linux-gnu.deb
+            lmkit-studio-x86_64-unknown-linux-gnu.AppImage
+            lmkit-studio-x86_64-pc-windows-msvc.msi
+            lmkit-studio-x86_64-pc-windows-msvc-setup.exe
+            lmkit-studio-x86_64.flatpak
+          )
+          status=0
+          for f in "${expected[@]}"; do
+            if [ ! -s "assets/$f" ]; then
+              echo "::error::missing or empty asset: $f"
+              status=1
+            fi
+          done
+          ls -la assets
+          exit "$status"
+
+      - name: Run the Linux CLI
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          chmod +x assets/lmkit-x86_64-unknown-linux-gnu
+          out=$(./assets/lmkit-x86_64-unknown-linux-gnu --version)
+          echo "$out"
+          # The binary carries the crate version (clap's `version` attribute);
+          # the tag is v<version>, so check the tag's version is in the output.
+          version="${TAG#v}"
+          case "$out" in
+            *"$version"*) ;;
+            *) echo "::error::version output '$out' does not contain $version"; exit 1 ;;
+          esac

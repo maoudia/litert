@@ -1,0 +1,62 @@
+name: Dependabot auto-merge
+
+# Patch and minor updates from Dependabot merge by themselves once every check
+# is green. Major updates and anything else wait for a human. No code of the
+# pull request is checked out or run.
+#
+# RULED DEVIATION from RetroBoard (which only enables GitHub's auto-merge and
+# lets the ruleset decide when): this repository has no rulesets or branch
+# protection, and `gh pr merge --auto` depends on required checks to know when
+# to merge — without them it would merge immediately. So instead: wait until
+# the PR's checks exist, watch them to completion, and merge only if green.
+# The 30-minute job timeout caps the wait: the studio job can run up to 45
+# minutes, in which case this fails safe and the PR stays open for a human.
+on:
+  # zizmor: pull_request_target is needed for a write token on Dependabot pull
+  # requests; nothing of the PR is checked out or executed.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [opened, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  automerge:
+    name: Merge green patch/minor updates
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - id: meta
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ github.token }}
+      # Majors wait for a human (see the header comment). Note: for Dependabot
+      # GROUPED pull requests the update-type may not resolve to patch/minor —
+      # those then simply wait for a human, which is the safe fallback.
+      - name: Wait for the checks, merge when green (patch and minor only)
+        if: steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          # Guard against merging before the checks register: wait until the PR
+          # reports at least one check (3 minutes at most).
+          for _ in $(seq 1 18); do
+            [ -n "$(gh pr checks "$PR" --repo "$REPO" 2>/dev/null)" ] && break
+            sleep 10
+          done
+          if [ -z "$(gh pr checks "$PR" --repo "$REPO" 2>/dev/null)" ]; then
+            echo "::error::no checks registered for PR #$PR within 3 minutes; leaving it to a human"
+            exit 1
+          fi
+          # Watch until they conclude (the job timeout caps the wait).
+          if ! gh pr checks "$PR" --repo "$REPO" --watch --interval 30; then
+            echo "::error::checks did not pass for PR #$PR; leaving it to a human"
+            exit 1
+          fi
+          gh pr merge "$PR" --repo "$REPO" --squash

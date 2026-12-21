@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/maoudia/litertlm-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/maoudia/litertlm-tools/actions/workflows/ci.yml)
 [![Release](https://github.com/maoudia/litertlm-tools/actions/workflows/release.yml/badge.svg)](https://github.com/maoudia/litertlm-tools/actions/workflows/release.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/maoudia/litertlm-tools/badge)](https://scorecard.dev/viewer/?uri=github.com/maoudia/litertlm-tools)
 
 Start, stop, monitor and chat with the [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM)
 server from one command — a tiny supervisor and OpenAI-compatible client for
