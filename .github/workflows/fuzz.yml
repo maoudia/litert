@@ -43,7 +43,7 @@ jobs:
         # running from inside fuzz/ is not a supported invocation.
         # cargo-fuzz defaults to musl on Linux; libFuzzer sanitizers need dynamic libc — pin the GNU target (host std, installed by the toolchain step).
         run: cargo fuzz run ${{ matrix.target }} --target x86_64-unknown-linux-gnu -- -max_total_time=300 -max_len=8192
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: fuzz-artifacts-${{ matrix.target }}
