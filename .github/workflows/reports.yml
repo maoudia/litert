@@ -207,6 +207,18 @@ jobs:
           pattern: allure-results-*
           path: allure-results
           merge-multiple: true
+      # e2e results live in the triggering CI run — cross-run download needs
+      # an explicit token + run-id (the default client is run-scoped and would
+      # silently miss them). Skipped on workflow_dispatch, where no e2e run
+      # exists; dispatched reports simply never include e2e (accepted).
+      - if: github.event_name == 'workflow_run'
+        continue-on-error: true   # a cancelled/failed CI run leaves no artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: allure-results-e2e
+          path: allure-results
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
