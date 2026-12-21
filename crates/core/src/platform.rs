@@ -286,6 +286,11 @@ mod tests {
             dead_at.is_some(),
             "a killed child must be reaped and reported dead"
         );
+        // Reap so the test leaves no zombie behind (clippy's
+        // zombie-processes lint). The child is dead by this point, so
+        // wait() cannot block: alive()'s internal waitpid may have
+        // already reaped it — then wait() returns ECHILD, ignored.
+        let _ = child.wait();
     }
 
     #[cfg(unix)]
