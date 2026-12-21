@@ -71,6 +71,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: github.event_name == 'pull_request'
+    # The action posts its review as a PR comment — it needs pull-requests: write
+    # (it fails within seconds without it; the top-level contents: read stays).
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
         with:
