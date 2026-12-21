@@ -22,6 +22,15 @@ concurrency:
 jobs:
   build:
     timeout-minutes: 60
+    permissions:
+      contents: read
+      # actions/attest (SLSA build provenance): id-token mints the Sigstore
+      # signing cert, attestations persists the attestation,
+      # artifact-metadata creates the artifact storage record (all three per
+      # the action's documented permission set).
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     strategy:
       matrix:
         include:
@@ -43,7 +52,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - run: cargo build --release --target ${{ matrix.target }}
+      # -p lmkit-cli: build ONLY the CLI (plus its lmkit-core dep). The bare
+      # workspace build also compiles lmkit-studio (tauri), whose glib-sys
+      # build needs the WebKit/GLib system packages this job does not install
+      # (only studio-bundle does) — it died on a glib-sys build error on the
+      # first release run. The CLI binary is all this job stages.
+      - run: cargo build --release --target ${{ matrix.target }} -p lmkit-cli
       - name: Stage binary
         shell: bash
         run: |
@@ -52,6 +66,13 @@ jobs:
             *windows*) exe=".exe" ;;
           esac
           cp "target/${{ matrix.target }}/release/lmkit$exe" "lmkit-${{ matrix.target }}$exe"
+      # Attest the staged binary (digest-bound; upload-artifact is
+      # byte-faithful, so the release asset verifies against this
+      # attestation with `gh attestation verify`).
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: lmkit-${{ matrix.target }}*
       - uses: actions/upload-artifact@v7
         with:
           name: lmkit-${{ matrix.target }}
@@ -64,6 +85,12 @@ jobs:
     # compression on GH runners (tauri#11478, tauri#15698); fail loudly
     # instead of running for hours if that regresses.
     timeout-minutes: 120
+    permissions:
+      contents: read
+      # actions/attest (SLSA build provenance) — see the build job's note.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     strategy:
       matrix:
         include:
@@ -107,19 +134,35 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          bundle="crates/studio/target/${{ matrix.target }}/release/bundle"
+          target_dir="crates/studio/target/${{ matrix.target }}/release"
+          # Locate each bundle wherever tauri placed it — the bundle/ layout
+          # has shifted across tauri versions and targets, and a hardcoded
+          # bundle/dmg/*.dmg once failed blind (no dmg at the expected path,
+          # no clue what tauri actually produced). stage() finds the artifact
+          # by name under the whole target dir and, if it is absent, fails
+          # with a directory listing so the log shows the real output.
+          stage() {
+            local f
+            f=$(find "$target_dir" -type f -name "$1" -print -quit 2>/dev/null || true)
+            if [ -z "$f" ]; then
+              echo "::error::no $1 found under $target_dir" >&2
+              find "$target_dir" -maxdepth 3 2>/dev/null | head -40 >&2
+              exit 1
+            fi
+            cp "$f" "dist/lmkit-studio-${{ matrix.target }}$2"
+          }
           case "${{ matrix.target }}" in
             *apple-darwin*)
               # dmg only — the .app dir stays behind.
-              cp "$bundle"/dmg/*.dmg "dist/lmkit-studio-${{ matrix.target }}.dmg"
+              stage "*.dmg" ".dmg"
               ;;
             *windows*)
-              cp "$bundle"/msi/*.msi "dist/lmkit-studio-${{ matrix.target }}.msi"
-              cp "$bundle"/nsis/*.exe "dist/lmkit-studio-${{ matrix.target }}-setup.exe"
+              stage "*.msi" ".msi"
+              stage "*setup*.exe" "-setup.exe"
               ;;
             *linux*)
-              cp "$bundle"/deb/*.deb "dist/lmkit-studio-${{ matrix.target }}.deb"
-              cp "$bundle"/appimage/*.AppImage "dist/lmkit-studio-${{ matrix.target }}.AppImage"
+              stage "*.deb" ".deb"
+              stage "*.AppImage" ".AppImage"
               ;;
             *)
               echo "unsupported target: ${{ matrix.target }}" >&2
@@ -127,6 +170,11 @@ jobs:
               ;;
           esac
           ls -la dist
+      # Attest the staged bundles (digest-bound; see the build job's note).
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*
       - uses: actions/upload-artifact@v7
         with:
           name: lmkit-studio-${{ matrix.target }}
@@ -137,6 +185,12 @@ jobs:
   flatpak:
     timeout-minutes: 60
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # actions/attest (SLSA build provenance) — see the build job's note.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -179,6 +233,11 @@ jobs:
           # on machines without a flathub remote configured.
           flatpak build-bundle repo lmkit-studio-x86_64.flatpak com.github.maoudia.lmkit.studio \
             --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+      # Attest the flatpak bundle (digest-bound; see the build job's note).
+      - name: Attest build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: lmkit-studio-x86_64.flatpak
       - uses: actions/upload-artifact@v7
         with:
           name: lmkit-studio-flatpak
@@ -189,12 +248,36 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      # cosign keyless signing: this job's OIDC token mints the Sigstore
+      # certificate that identifies the release workflow in every .pem.
+      id-token: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+      # Latest per repo policy; the sigstore bundle format is stable across
+      # v2/v3, so signatures verify with any current cosign.
+      - name: Install cosign
+        run: |
+          curl -sSLo cosign "https://github.com/sigstore/cosign/releases/latest/download/cosign-linux-amd64"
+          sudo install -m 0755 cosign /usr/local/bin/cosign
+          cosign version
+      - name: Sign release assets (cosign keyless)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          # Sign every asset; cosign writes <asset>.sig + <asset>.pem beside
+          # it and `files: dist/*` below attaches them to the release. The
+          # glob expands once before the first signature exists, and the case
+          # guard skips any stray .sig/.pem — signatures never sign themselves.
+          for f in *; do
+            case "$f" in *.sig|*.pem) continue ;; esac
+            cosign sign-blob --yes "$f"
+          done
+          ls -la
       # zizmor: ignore[superfluous-actions] — kept deliberately: it reuses the
       # release release-please already created (tag_name may point at an
       # existing release) and keeps its changelog body while attaching the

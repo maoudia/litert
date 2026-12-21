@@ -66,9 +66,11 @@ modules:
       - install -Dm644 crates/studio/icons/icon.png "${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/${FLATPAK_ID}.png"
     sources:
       # The working tree (frontend dist included — build it first); skip the
-      # heavy and irrelevant directories.
+      # heavy and irrelevant directories. Source paths resolve relative to the
+      # manifest (flatpak/), so the repo root is `..` — `../..` pointed above
+      # the repo and cargo found no Cargo.toml there on the first run.
       - type: dir
-        path: ../..
+        path: ..
         skip:
           - .git
           - .github

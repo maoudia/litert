@@ -178,7 +178,27 @@ e.g. `v0.2.0`) builds everything and attaches it to the GitHub Release:
 | Linux x86_64 | `lmkit-x86_64-unknown-linux-gnu` | `.deb` + `.AppImage` + `lmkit-studio-x86_64.flatpak` |
 | Windows x86_64 | `lmkit-x86_64-pc-windows-msvc.exe` | `.msi` + `-setup.exe` (NSIS) |
 
-The bundles are **unsigned**:
+Every release asset ships with a **cosign keyless signature** (`.sig` + `.pem`
+beside it — the certificate identifies this repo's release workflow, so there
+is no key to manage or rotate) and an **SLSA build-provenance attestation**
+binding each asset to the workflow run and commit that built it. Verify
+either, for any downloaded asset:
+
+```bash
+# cosign signature (install cosign: https://github.com/sigstore/cosign)
+cosign verify-blob \
+  --signature lmkit-x86_64-unknown-linux-gnu.sig \
+  --certificate lmkit-x86_64-unknown-linux-gnu.pem \
+  --certificate-identity-regexp 'https://github\.com/maoudia/litertlm-tools/\.github/workflows/release\.yml@refs/(heads|tags)/' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  lmkit-x86_64-unknown-linux-gnu
+
+# build provenance (GitHub CLI)
+gh attestation verify lmkit-x86_64-unknown-linux-gnu -R maoudia/litertlm-tools
+```
+
+The bundles are still **not signed by an OS code-signing authority** (no paid
+certificate yet — a v1 decision):
 
 - **macOS / Gatekeeper:** right-click **LMKit Studio.app** → **Open**, or
   `xattr -d com.apple.quarantine "/Applications/LMKit Studio.app"`.
