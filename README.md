@@ -1,8 +1,23 @@
 # lmkit
 
-[![CI](https://github.com/maoudia/litertlm-tools/actions/workflows/ci.yml/badge.svg)](https://github.com/maoudia/litertlm-tools/actions/workflows/ci.yml)
-[![Release](https://github.com/maoudia/litertlm-tools/actions/workflows/release.yml/badge.svg)](https://github.com/maoudia/litertlm-tools/actions/workflows/release.yml)
-[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/maoudia/litertlm-tools/badge)](https://scorecard.dev/viewer/?uri=github.com/maoudia/litertlm-tools)
+<p align="center">
+  <b>Pipelines</b><br>
+  <a href="https://github.com/maoudia/litertlm-tools/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/maoudia/litertlm-tools/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/maoudia/litertlm-tools/actions/workflows/reports.yml"><img alt="Reports" src="https://github.com/maoudia/litertlm-tools/actions/workflows/reports.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/maoudia/litertlm-tools/actions/workflows/security.yml"><img alt="Security" src="https://github.com/maoudia/litertlm-tools/actions/workflows/security.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/maoudia/litertlm-tools/actions/workflows/release.yml"><img alt="Release" src="https://github.com/maoudia/litertlm-tools/actions/workflows/release.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/maoudia/litertlm-tools/actions/workflows/fuzz.yml"><img alt="Fuzz (nightly)" src="https://github.com/maoudia/litertlm-tools/actions/workflows/fuzz.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/maoudia/litertlm-tools/actions/workflows/scorecard.yml"><img alt="Scorecard workflow" src="https://github.com/maoudia/litertlm-tools/actions/workflows/scorecard.yml/badge.svg?branch=main"></a>
+  <a href="https://scorecard.dev/viewer/?uri=github.com/maoudia/litertlm-tools"><img alt="OpenSSF Scorecard" src="https://api.scorecard.dev/projects/github.com/maoudia/litertlm-tools/badge"></a>
+</p>
+
+<p align="center">
+  <b>Quality — last green run on main</b><br>
+  <a href="https://maoudia.github.io/litertlm-tools/"><img alt="tests" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fmaoudia.github.io%2Flitertlm-tools%2Fwidgets%2Fsummary.json&query=%24.statistic.passed&suffix=%20passed&label=tests&color=2ea44f&labelColor=1d1d1f&style=flat-square&logo=qameta&logoColor=white"></a>
+  <a href="https://maoudia.github.io/litertlm-tools/"><img alt="Allure report" src="https://img.shields.io/badge/Allure-test%20report-8A4FFF?labelColor=1d1d1f&style=flat-square&logo=qameta&logoColor=white"></a>
+  <a href="https://github.com/maoudia/litertlm-tools/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/maoudia/litertlm-tools?display_name=tag&labelColor=1d1d1f&style=flat-square&logo=github"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue?labelColor=1d1d1f&style=flat-square"></a>
+</p>
 
 Start, stop, monitor and chat with the [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM)
 server from one command — a tiny supervisor and OpenAI-compatible client for
@@ -254,8 +269,6 @@ To render an Allure report locally: download the
 CI pins the version in [.github/workflows/reports.yml](.github/workflows/reports.yml).
 
 ## Quality
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 Quality runs in three layers — a push gate, post-gate reports, and a nightly
 fuzz — in the spirit of a RetroBoard-style estate:
