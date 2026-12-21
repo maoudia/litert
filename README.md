@@ -15,6 +15,23 @@ lmkit chat "Summarize this"        # talk to it (or: lmkit chat for REPL)
 lmkit stop                         # terminate it
 ```
 
+## Features
+
+- **On-device LLM supervision** — start, stop, status and log tail for the
+  `litert-lm` server: `start --wait`, background runs, pid/log state under
+  `~/.lmkit`, and a `stop` that refuses to kill a stale pid that no longer
+  looks like litert.
+- **OpenAI-compatible chat** — one-shot or REPL, streaming tokens, model and
+  backend pickers, and cancellation that keeps the partial turn.
+- **Model registry management** — import from Hugging Face, list, rename,
+  delete; all passed through to `litert-lm` with its raw output.
+- **Desktop app** — LMKit Studio (Tauri): server, chat, models and settings
+  views over the same core.
+- **Hexagonal core** — `lmkit-core` holds the domain logic (process
+  supervisor, OpenAI client, config, logs) with no CLI/GUI dependencies; the
+  CLI and the studio are thin shells driving one protocol and one
+  `~/.lmkit` state.
+
 ## Platforms
 
 macOS (Apple Silicon / Intel), Linux (x86_64), and Windows (x86_64). The
@@ -74,6 +91,22 @@ Cargo workspace:
 
 Both binaries share one core; the CLI and the studio drive the same server
 and the same `~/.lmkit` state.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    CLI["lmkit (CLI)"] --> CORE["lmkit-core<br/>supervisor · openai · config · domain · logs"]
+    STUDIO["LMKit Studio<br/>(Tauri desktop shell)"] --> CORE
+    CORE -->|"OpenAI-compatible HTTP"| SERVER["litert-lm server"]
+    CORE -->|"reads / writes"| STATE[("~/.lmkit<br/>server.pid · server.log · config.toml")]
+```
+
+Both frontends are thin shells over `lmkit-core`: they never touch the
+server or the state files directly. The core owns the process supervisor,
+talks to the server over OpenAI-compatible HTTP, and keeps the shared
+`~/.lmkit` state — so the CLI and the studio always see the same server.
+The crate-by-crate breakdown is in [Repository layout](#repository-layout).
 
 ## LMKit Studio (desktop app)
 
@@ -197,6 +230,61 @@ Coverage is gated at **100% of functions and ≥99% of lines**
 path, including the platform process-management failures, is exercised; the
 few sub-100% lines are llvm-cov partial-region artifacts on lines that do
 execute.
+
+### Quality tooling, locally
+
+The quality estate runs in CI (see [Quality](#quality)); the pieces you can
+run from a checkout:
+
+```bash
+node --test "scripts/quality/*.test.mjs"   # report-converter self-tests
+mise run coverage                          # the coverage gate (core+cli)
+cargo +nightly fuzz run sse_delta          # nightly fuzz targets, from the
+cargo +nightly fuzz run config_toml        # repo root (cargo-fuzz resolves
+                                           # ./fuzz from the cwd)
+cargo mutants --dir crates/core/src --timeout 60 -o mutation-out
+                                           # mutation smoke (needs
+                                           # cargo-mutants; CI uses -j 4)
+```
+
+To render an Allure report locally: download the
+[Allure commandline zip](https://repo1.maven.org/maven2/io/qameta/allure/allure-commandline/2.46.2/allure-commandline-2.46.2.zip)
+(it needs Java) and run `allure-<version>/bin/allure generate <results-dir> -o site`.
+CI pins the version in [.github/workflows/reports.yml](.github/workflows/reports.yml).
+
+## Quality
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
+Quality runs in three layers — a push gate, post-gate reports, and a nightly
+fuzz — in the spirit of a RetroBoard-style estate:
+
+- **Push gate (CI)** — fmt / clippy / test on macOS, Ubuntu and Windows, the
+  coverage gate (**100% of functions, ≥99% of lines** for core+cli), and the
+  studio job (build + vitest + svelte-check) on all three OSes.
+- **Post-gate reports** — after every CI run on main, the
+  [Reports workflow](.github/workflows/reports.yml) re-runs the test suite
+  and a mutation analysis against that exact commit and publishes an
+  [Allure report](https://maoudia.github.io/litertlm-tools/) to GitHub Pages
+  (the site is published after every CI run on main; it goes live on the
+  first such run). Mutation analysis is `cargo-mutants` on `lmkit-core`
+  (v1 scope — the CLI is clap wiring), ratcheted against a floor in
+  `.quality/mutation-floor.json`: a score regression fails the reports run
+  (visible on main, does not block releases). The first run has no floor
+  yet — it records the current score as the initial floor, which is then
+  committed; until then the ratchet bootstraps rather than gates.
+- **Nightly fuzz** — `cargo-fuzz` (nightly toolchain) on the two
+  untrusted-input parsers: the SSE delta parser and the config TOML parser
+  ([Fuzz workflow](.github/workflows/fuzz.yml)). A crash fails the nightly
+  and uploads the crasher and corpus as artifacts.
+
+Plus: dependabot (cargo / npm / github-actions), and the report converters
+themselves are unit-tested with `node:test`. The converters live in
+[scripts/quality/](scripts/quality/):
+
+```bash
+node --test "scripts/quality/*.test.mjs"   # converter self-tests
+```
 
 ## License
 
