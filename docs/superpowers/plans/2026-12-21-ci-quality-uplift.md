@@ -178,3 +178,13 @@ README.md                                # T5: Features / Quality / Architecture
 3. **Type consistency:** script CLIs identical between T3 Interfaces and T4 workflow invocations; `delta_content` signature consistent T1→T2; allure results dir names consistent (`allure-results-unit`/`-mutation`) between T3 outputs and T4 pages merge; floor file path consistent (`.quality/mutation-floor.json`).
 4. **Review Focus:** #1→T3 Step 4 (real allure generate); #2→T3 Steps 1+3; #3→T3 Step 2 (node:test both paths); #4→T2 Steps 2+5; #5→T4 Step 4 (`if: always()` pinned) + dispatch verification.
 5. **Proportion:** plan ≈ goal-sized; workflow YAML is written by implementers against pinned references, not transcribed here.
+
+## Deferred to later (from execution + final review + first runs)
+
+- **Mutation gap campaign:** first main run scored 0.5547 (71/128 killed; 56 survived, 1 timeout, 9 unviable) — floor committed at .quality/mutation-floor.json; the ratchet now gates regressions. Killing the 56 survivors = future test-strengthening work (each survivor is a real test gap; the Allure report lists them under the mutation suite).
+- **Future fuzz targets:** the /v1/models JSON parser + chat error paths in openai.rs (same trust-boundary class as delta_content).
+- **zizmor** workflow audit in CI (RetroBoard annotates for it; the dangerous-triggers class is exactly what the final review caught manually).
+- **dependabot cargo coverage:** may not see the standalone fuzz/ workspace (not a root member) — confirm on the first dependabot run; fuzz/Cargo.lock keeps it reproducible meanwhile.
+- **rust-cache on the mutation job** (deferred minor; first run fit comfortably — watch durations).
+- **tests timeout** 30 min held on the first run (~3 min of tests); raise to 45 only if a cold-cache run ever bites.
+- **Allure history carry-forward** (history.jsonl across deploys) for the Trends tab — future work (noted in the converter header).
