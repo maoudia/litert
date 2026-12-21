@@ -49,6 +49,7 @@ pub fn with_backend(model: &str, backend: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_io::spawn_json_server;
 
     #[test]
     fn pick_single_model() {
@@ -63,5 +64,49 @@ mod tests {
         assert_eq!(with_backend("m.litertlm", Some("gpu")), "m.litertlm,gpu");
         assert_eq!(with_backend("m.litertlm", Some("")), "m.litertlm");
         assert_eq!(with_backend("m.litertlm", None), "m.litertlm");
+    }
+
+    #[test]
+    fn resolve_model_prefers_explicit_then_env_then_config() {
+        // No server: the short-circuit must answer before any lookup, so a
+        // body-swapping mutant (Ok("xyzzy") / Ok("")) fails on the value.
+        assert_eq!(
+            resolve_model(Some("flag"), Some("env"), Some("cfg"), "h", 1).unwrap(),
+            "flag"
+        );
+        assert_eq!(
+            resolve_model(None, Some("env"), Some("cfg"), "h", 1).unwrap(),
+            "env"
+        );
+        assert_eq!(
+            resolve_model(None, None, Some("cfg"), "h", 1).unwrap(),
+            "cfg"
+        );
+    }
+
+    #[test]
+    fn resolve_model_discovers_a_single_registered_model() {
+        let (port, handle) = spawn_json_server(r#"{"data":[{"id":"only.litertlm"}]}"#.to_string());
+        assert_eq!(
+            resolve_model(None, None, None, "127.0.0.1", port).unwrap(),
+            "only.litertlm"
+        );
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn resolve_model_errors_when_nothing_is_registered() {
+        let (port, handle) = spawn_json_server(r#"{"data":[]}"#.to_string());
+        let err = resolve_model(None, None, None, "127.0.0.1", port).unwrap_err();
+        assert!(err.contains("nothing registered yet"), "{err}");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn resolve_model_errors_when_several_models_are_registered() {
+        let (port, handle) = spawn_json_server(r#"{"data":[{"id":"a"},{"id":"b"}]}"#.to_string());
+        let err = resolve_model(None, None, None, "127.0.0.1", port).unwrap_err();
+        assert!(err.contains("2 registered (a, b)"), "{err}");
+        handle.join().unwrap();
     }
 }

@@ -142,9 +142,15 @@ jobs:
         run: |
           cargo mutants --dir crates/core/src -j 4 --timeout 60 -o mutation-out || {
             code=$?
-            # exit 3 = surviving mutants (observed with cargo-mutants 27.1.0); the floor
-            # ratchet below is the gate — survivors are the status quo, not a failure.
-            [ "$code" -eq 3 ] || exit "$code"
+            # cargo-mutants exit codes (mutants.rs/exit-codes): 2 = mutants
+            # were MISSED, 3 = tests TIMED OUT. Both mean "a run happened";
+            # the floor ratchet below is the gate — survivors are the status
+            # quo, not a failure. (The old comment said "3 = surviving
+            # mutants": a misreading — the first main run exited 3 only
+            # because it still had its one timeout mutant; campaign B killed
+            # that, and a 2 would otherwise fail this step before the ratchet
+            # could ever run.)
+            [ "$code" -eq 2 ] || [ "$code" -eq 3 ] || exit "$code"
           }
           # Crash detector: a crashed run leaves no outcomes file; the convert step would
           # fail on ENOENT anyway, but this makes the failure explicit here.

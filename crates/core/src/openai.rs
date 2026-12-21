@@ -324,7 +324,7 @@ pub fn passthrough_capture(bin: &str, args: &[&str]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_io::{FailingReader, FailingWriter};
+    use crate::test_io::{FailingReader, FailingWriter, spawn_json_server};
 
     #[test]
     fn chat_request_serializes_openai_shape() {
@@ -505,7 +505,25 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("test SSE server accept failed");
+            // Watchdog: if no client connects within ~10s — e.g. a mutant
+            // that skips the request entirely — fail the mock thread
+            // instead of blocking join() forever, so the suite fails FAST
+            // on such mutants instead of timing out.
+            listener.set_nonblocking(true).unwrap();
+            let mut accepted = None;
+            for _ in 0..500 {
+                if let Ok((stream, _)) = listener.accept() {
+                    accepted = Some(stream);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let mut stream = accepted.expect("test SSE server: no client connected within 10s");
+            // macOS lets an accepted socket inherit the listener's
+            // non-blocking flag: put the stream back to blocking, or the
+            // drain reads below fail with WouldBlock instead of waiting
+            // for data.
+            stream.set_nonblocking(false).unwrap();
             // Drain the request: headers, then Content-Length bytes of body.
             let mut buf = Vec::new();
             let mut chunk = [0u8; 4096];
@@ -633,6 +651,97 @@ mod tests {
         let err = chat_stream_with_history("127.0.0.1", port, "m", &[], "Hi", None, None, &mut out)
             .unwrap_err();
         assert!(err.contains("is the server running"));
+    }
+
+    // The non-streaming HTTP surface (chat / models / embed / send_turn)
+    // and wait_ready, exercised against the one-shot JSON mock server:
+    // each test pins what the function must hand BACK, so a body-swapping
+    // mutant (Ok(""), Ok("xyzzy"), Ok(vec![]), Ok(Default)) fails on the
+    // value, not on a shape.
+
+    #[test]
+    fn chat_returns_the_server_reply() {
+        let (port, handle) = spawn_json_server(
+            r#"{"choices":[{"message":{"content":"Hi from server"}}]}"#.to_string(),
+        );
+        let reply = chat("127.0.0.1", port, "m", "prompt", Some("be brief"), None).unwrap();
+        assert_eq!(reply, "Hi from server");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn chat_stream_writes_tokens() {
+        let (port, handle) = spawn_sse_server(&["st", "ream"]);
+        let mut out = Collector::default();
+        chat_stream("127.0.0.1", port, "m", "prompt", None, None, &mut out).unwrap();
+        assert_eq!(String::from_utf8(out.0).unwrap(), "stream");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn send_turn_writes_either_way() {
+        // Streaming: the SSE tokens, plus send_turn's trailing newline.
+        let (port, handle) = spawn_sse_server(&["ok"]);
+        let mut out = Collector::default();
+        send_turn("127.0.0.1", port, "m", "p", None, None, true, &mut out).unwrap();
+        assert_eq!(String::from_utf8(out.0).unwrap(), "ok\n");
+        handle.join().unwrap();
+        // Non-streaming: the chat reply + newline.
+        let (port, handle) =
+            spawn_json_server(r#"{"choices":[{"message":{"content":"plain"}}]}"#.to_string());
+        let mut out = Collector::default();
+        send_turn("127.0.0.1", port, "m", "p", None, None, false, &mut out).unwrap();
+        assert_eq!(String::from_utf8(out.0).unwrap(), "plain\n");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn models_returns_the_server_ids() {
+        let (port, handle) =
+            spawn_json_server(r#"{"data":[{"id":"a.litertlm"},{"id":"b.litertlm"}]}"#.to_string());
+        assert_eq!(
+            models("127.0.0.1", port).unwrap(),
+            vec!["a.litertlm", "b.litertlm"]
+        );
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn embed_returns_the_embedding() {
+        let (port, handle) =
+            spawn_json_server(r#"{"data":[{"embedding":[0.5,0.25]}]}"#.to_string());
+        // embed() hands back the vector at /data/0/embedding, not the body.
+        let value = embed("127.0.0.1", port, "m", "input").unwrap();
+        assert_eq!(value[0].as_f64(), Some(0.5));
+        assert_eq!(value[1].as_f64(), Some(0.25));
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn wait_ready_polls_until_the_deadline() {
+        // Closed port: wait_ready must keep polling until the deadline and
+        // only then report "not ready". The elapsed-time pin kills the
+        // give-up-early mutants (an Ok(()) body, `-` in the deadline
+        // arithmetic, `<` in the deadline check): they answer within
+        // milliseconds, never giving a server about to come up its window.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener); // guaranteed closed port
+        let timeout = Duration::from_millis(600);
+        let start = Instant::now();
+        let err = wait_ready("127.0.0.1", port, timeout).unwrap_err();
+        assert!(err.contains("not ready"), "{err}");
+        assert!(
+            start.elapsed() >= timeout,
+            "wait_ready gave up before the deadline"
+        );
+    }
+
+    #[test]
+    fn wait_ready_succeeds_when_the_server_answers() {
+        let (port, handle) = spawn_json_server("{}".to_string());
+        wait_ready("127.0.0.1", port, Duration::from_secs(5)).unwrap();
+        handle.join().unwrap();
     }
 
     #[cfg(unix)]
