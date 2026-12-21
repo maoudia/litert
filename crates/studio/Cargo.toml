@@ -3,6 +3,7 @@ name = "lmkit-studio"
 version = "0.2.0"
 edition = "2024"
 description = "Desktop studio for the LiteRT-LM server: server control, chat, models, settings"
+authors = ["Moncef AOUDIA <aoudiamoncef@users.noreply.github.com>"]
 license = "MIT"
 repository = "https://github.com/maoudia/litertlm-tools"
 

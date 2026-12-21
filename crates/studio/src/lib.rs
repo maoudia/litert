@@ -250,7 +250,15 @@ pub use commands::{
 /// Tauri invoke handler, and the frontend embedded from `web/dist`.
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {}))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            use tauri::Manager as _;
+            // A second launch just focuses the running window (capability
+            // file and config both key the window as "main").
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }))
         // One bridge for the app's lifetime: its turn counter must keep
         // increasing across sends so the frontend can tell turns apart.
         .manage(ChatBridge::new())
