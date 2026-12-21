@@ -237,7 +237,9 @@ fn sse_loop(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<(), String>
     Ok(())
 }
 
-fn delta_content(payload: &str) -> Option<String> {
+/// Public for the fuzz target (`fuzz/fuzz_targets/sse_delta.rs`); behavior
+/// unchanged.
+pub fn delta_content(payload: &str) -> Option<String> {
     serde_json::from_str::<Value>(payload)
         .ok()?
         .pointer("/choices/0/delta/content")

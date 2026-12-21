@@ -5,10 +5,15 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
+    timeout-minutes: 60
     strategy:
       matrix:
         include:
@@ -46,7 +51,7 @@ jobs:
     # The tauri bundler's rpm step has a history of pathologically slow
     # compression on GH runners (tauri#11478, tauri#15698); fail loudly
     # instead of running for hours if that regresses.
-    timeout-minutes: 120
+    timeout-minutes: 90
     strategy:
       matrix:
         include:
@@ -111,6 +116,7 @@ jobs:
   # Flatpak bundle. NO continue-on-error: a broken flatpak build must fail
   # the release loudly; the README documents the local build fallback.
   flatpak:
+    timeout-minutes: 60
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -154,6 +160,9 @@ jobs:
 
   release:
     needs: [build, studio-bundle, flatpak]
+    timeout-minutes: 15
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
