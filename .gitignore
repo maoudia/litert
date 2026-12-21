@@ -12,3 +12,7 @@ crates/studio/icons/ios/
 /build/
 /repo/
 /lmkit-studio-*.flatpak
+
+# cargo-fuzz local state (nightly workflow fuzz.yml)
+/fuzz/target/
+/fuzz/artifacts/

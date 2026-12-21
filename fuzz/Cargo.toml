@@ -1,0 +1,35 @@
+[package]
+name = "lmkit-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# Required marker: cargo-fuzz refuses to run against a manifest without it.
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+lmkit-core = { path = "../crates/core" }
+toml = "0.8"
+libfuzzer-sys = "0.4"
+
+# Standalone workspace on purpose: sanitizers must never leak into the root
+# workspace's normal builds, and root members are explicit so nothing else
+# changes either.
+[workspace]
+
+# Sanitizer builds are slow; keep dev-profile builds usable for `fuzz check`.
+[profile.dev]
+opt-level = 1
+
+[[bin]]
+name = "sse_delta"
+path = "fuzz_targets/sse_delta.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "config_toml"
+path = "fuzz_targets/config_toml.rs"
+test = false
+doc = false

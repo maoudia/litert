@@ -1,0 +1,51 @@
+name: Fuzz
+
+# Nightly fuzzing of the two untrusted-input parsers: the SSE delta parser
+# (lmkit_core::openai::delta_content) and the config TOML parser
+# (toml::from_str::<FileConfig>). A crash fails the nightly — it is a signal,
+# not noise; artifacts (crashers + corpus) are uploaded for triage.
+
+on:
+  schedule:
+    - cron: '53 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    timeout-minutes: 30
+    strategy:
+      # A crash in one target must not cancel the other: both get their full
+      # 300s and their artifacts uploaded.
+      fail-fast: false
+      matrix:
+        target: [sse_delta, config_toml]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - name: Fuzz ${{ matrix.target }}
+        # cargo-fuzz resolves the ./fuzz crate from the repo root (the cwd);
+        # running from inside fuzz/ is not a supported invocation.
+        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=300 -max_len=8192
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 14
