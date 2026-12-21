@@ -107,7 +107,8 @@ Frontend tests run with vitest (`cd crates/studio && npm test`) and the
 Svelte/TypeScript layer is type-checked with `npm run check`
 (svelte-check); the Rust command layer with `cargo test -p lmkit-studio`.
 CI builds and tests the app — vitest plus svelte-check — on macOS, Ubuntu
-and Windows.
+and Windows. GUI behavior and real bundle builds are owner-verified: first
+run, walk [docs/SMOKE.md](docs/SMOKE.md).
 
 ## Packaging & releases
 
