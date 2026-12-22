@@ -21,6 +21,9 @@ fn detached_spawn_returns_a_real_pid_and_creates_the_log() {
     // return value (creation-flags mutants are residual-registered).
     let pid = lmkit_core::platform::detached_spawn("cmd.exe", &["/C", "exit", "0"], &log)
         .expect("detached_spawn must succeed on windows");
-    assert!(pid > 1, "pid must be a real process pid, not the mutant's 0/1");
+    assert!(
+        pid > 1,
+        "pid must be a real process pid, not the mutant's 0/1"
+    );
     assert!(log.exists(), "the log file must be created");
 }
