@@ -1,7 +1,7 @@
 //! Models command layer: thin ports over lmkit-core for the Models view.
 //! Every environment-derived value is injected (like `ServerCmds`), so
-//! tests never mutate process env; the `#[tauri::command]` wrappers in
-//! `lib.rs` fill the injections from the real environment.
+//! tests never mutate process env; the GPUI views fill the injections from
+//! the real environment.
 
 use std::path::PathBuf;
 

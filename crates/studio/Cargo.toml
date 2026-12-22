@@ -11,15 +11,15 @@ repository = "https://github.com/maoudia/litertlm-tools"
 name = "lmkit_studio"
 path = "src/lib.rs"
 
-[build-dependencies]
-tauri-build = { workspace = true }
-
 [dependencies]
 lmkit-core = { path = "../core", version = "0.3.0" }
-tauri = { workspace = true }
-tauri-plugin-single-instance = { workspace = true }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
+async-channel = { workspace = true }
+unicode-segmentation = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

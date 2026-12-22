@@ -1,8 +1,7 @@
 //! Streaming chat bridge: worker thread + `std::sync::mpsc` into an
 //! injectable [`Emitter`], proven headlessly before any UI consumes it.
-//! The wire contract is pinned here (Task 3 mirrors it in TypeScript):
-//! [`ChatEvent`] serializes with `tag = "kind"` on the `"lmkit://chat"`
-//! channel, and [`ChatRequest`] arrives as `{prompt, history, model}`.
+//! [`ChatEvent`] serializes with `tag = "kind"`, and [`ChatRequest`]
+//! carries `{prompt, history, model}`.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -13,10 +12,6 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use lmkit_core::domain::model::{resolve_model, with_backend};
 use lmkit_core::openai::{HistoryMsg, chat_stream_with_history};
 use lmkit_core::{config, supervisor};
-use tauri::Emitter as _;
-
-/// The Tauri event channel the frontend listens on (pinned wire contract).
-pub const CHAT_CHANNEL: &str = "lmkit://chat";
 
 /// One event of a streamed chat turn. The serde shape is pinned
 /// (Task 3 mirrors it in TypeScript): `{"kind":"token","turn":N,"text":"..."}`,
@@ -30,8 +25,8 @@ pub enum ChatEvent {
 }
 
 /// Sink for [`ChatEvent`]s. The bridge emits from a worker thread, so the
-/// trait must be `Send + Sync`; [`TauriEmitter`] is the production
-/// implementation, tests inject a collector.
+/// trait must be `Send + Sync`; the GPUI shell delivers events into the
+/// chat view, tests inject a collector.
 pub trait Emitter: Send + Sync {
     fn emit(&self, event: ChatEvent);
 }
@@ -111,18 +106,6 @@ impl ChatCmds {
             system: cfg.system,
             max_tokens: cfg.max_tokens,
         })
-    }
-}
-
-/// Production [`Emitter`]: forwards events to the frontend on the pinned
-/// channel via the Tauri event system. Compiled in this task; Task 3 wires
-/// it into the chat command.
-pub struct TauriEmitter(pub tauri::AppHandle);
-
-impl Emitter for TauriEmitter {
-    fn emit(&self, event: ChatEvent) {
-        // A failed emit (no window listening yet) must not kill the bridge.
-        let _ = self.0.emit(CHAT_CHANNEL, event);
     }
 }
 

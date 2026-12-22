@@ -15,6 +15,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Threading",
 ] }
 tempfile = "3"
-tauri = { version = "2" }
-tauri-build = { version = "2" }
-tauri-plugin-single-instance = { version = "2" }
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+async-channel = "2"
+unicode-segmentation = "1"
