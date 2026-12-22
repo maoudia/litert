@@ -22,9 +22,10 @@ the ratchet — is fully intact at the new floor.
 
 ## Ceiling arithmetic
 
-> **Current ceiling: see Ruling 9** (cross-platform, 0.9574 verified —
-> Reports run 51085048572; floor re-armed 0.8201 → 0.9574) — the ubuntu-only
-> 0.8201 below is superseded history, kept for the ratchet's audit trail.
+> **Current ceiling: see Ruling 9** (cross-platform, 0.9783 after the merge
+> precedence fix — Reports run 51092066372 artifacts re-scored; floor re-armed
+> 0.8201 → 0.9574 → 0.9783) — the ubuntu-only 0.8201 below is superseded
+> history, kept for the ratchet's audit trail.
 
 ### Current ceiling — first CI mutation run (2026-12-21, Reports run 50881171952)
 
@@ -200,13 +201,25 @@ calls them all "missed"; the platform-resolved truth differs):
 | supervisor.rs:161:26 `<` → `<=` | equivalent | section B (nanosecond-exact boundary). |
 | platform.rs:225:46 `\|` → `&` | observability-limited | zeroes the creation flags; the flag value is not observable through `detached_spawn`'s return value (pid + log). Killing it would require inspecting the child's console/process-group attributes from inside the child. Registered, not "inconvenient". |
 
-**After the twin test: 135/141 = 0.9574 — the true ceiling.**
-Every killable mutant in the estate is then killed; the 6 remaining misses
-are 3 unviable-misclassified + 2 equivalent + 1 observability-limited.
+**After the twin test: every killable mutant in the estate is killed.** The
+intermediate score read 135/141 = 0.9574 (Reports run 51085048572, commit
+19e684d, floor re-armed 0.8201 → 0.9574), but that denominator counted 3
+mutants that NEVER RAN: their replacements do not compile (`File: !Default`
+×2, `Instant * Duration`), so cargo-mutants marks them Unviable on the
+platform that compiles them — while the cfg-excluding platform reports an
+inert MissedMutant, and the merge's old precedence (Missed > Unviable)
+promoted the noise into the score.
 
-**Verification (Reports run 51085048572, commit 19e684d): 135 caught / 141
-scored = 0.9574, floor ratchet PASS** — the twin test killed both 213:9
-mutants, and the floor was re-armed 0.8201 → 0.9574 at this verified score.
+**Merge precedence fixed (Unviable > Missed):** broken Rust fails wherever
+the code IS compiled, so an Unviable side proves compilation happened there
+and the Missed side is inert by construction — Missed must not outrank it.
+Verified against the run's real artifacts: **135 caught / 138 scored =
+0.9783** (3 missed, 10 unviable excluded), floor re-armed at 0.9783. The 3
+remaining misses are the true residuals: 2 equivalent (`|` → `^` on disjoint
+flag bits, `<` → `<=` nanosecond boundary) + 1 observability-limited (zeroed
+creation flags invisible through the return value). 0.9783 is the ceiling of
+the current estate; literal 1.0 would require removing the mutation targets
+themselves (see the surgery options in the ruling notes).
 
 **One race found and fixed on the way (155:21, `alive`'s `&&` → `||`).**
 The intermediate run (9b03811) flipped it caught → missed: the mutant is

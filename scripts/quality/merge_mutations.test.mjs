@@ -3,8 +3,12 @@
 // The fixtures mirror cargo-mutants' outcomes.json shape (an "outcomes" array
 // whose mutant entries carry scenario.Mutant.name + a SummaryOutcome string).
 // The merge keys mutants by name and folds each mutant's per-run outcomes with
-// CaughtMutant > MissedMutant > Timeout > Unviable, so a mutant killed on ONE
+// CaughtMutant > Timeout > Unviable > MissedMutant, so a mutant killed on ONE
 // platform counts as caught — the whole point of the cross-platform merge.
+// Unviable outranks Missed because a replacement that does not compile fails
+// the build wherever the code IS compiled (Unviable there), while the
+// cfg-excluding platform reports an inert MissedMutant — the Missed side is
+// noise, not a survivor.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -118,6 +122,39 @@ test("caught on one platform beats unviable on the other", () => {
     assert.equal(mutantOf(doc, "x.rs:1:1: m").summary, "CaughtMutant");
     assert.equal(doc.unviable, 0);
     assert.equal(doc.caught, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("unviable beats the inert missed of the cfg-excluding platform", () => {
+  // The real cross-platform case: platform.rs:122:9's `Ok(Default::default())`
+  // replacement does not compile (File: !Default) where open_log IS compiled
+  // (Unviable, build failure), while the other platform excludes the code by
+  // cfg and reports an inert MissedMutant. The mutant never ran anywhere —
+  // it must not be scored as a survivor.
+  const dir = mkdtempSync(join(tmpdir(), "mm-"));
+  try {
+    const u = writeDoc(dir, "u.json", [
+      {
+        name: "platform.rs:122:9: replace imp::open_log with Ok(Default::default())",
+        summary: "Unviable",
+      },
+    ]);
+    const w = writeDoc(dir, "w.json", [
+      {
+        name: "platform.rs:122:9: replace imp::open_log with Ok(Default::default())",
+        summary: "MissedMutant",
+      },
+    ]);
+    const doc = JSON.parse(runStdout([u, w]));
+    assert.equal(
+      mutantOf(doc, "platform.rs:122:9: replace imp::open_log with Ok(Default::default())")
+        .summary,
+      "Unviable",
+    );
+    assert.equal(doc.missed, 0);
+    assert.equal(doc.unviable, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

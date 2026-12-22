@@ -16,11 +16,20 @@
 // Merge rule per mutant (keyed by scenario.Mutant.name, which cargo-mutants
 // derives from the source and so is identical across platforms):
 //   CaughtMutant in any run        -> CaughtMutant   (killed somewhere)
+//   else Timeout in any run        -> Timeout        (ran somewhere and hung)
+//   else Unviable in any run       -> Unviable       (never built where compiled)
 //   else MissedMutant in any run   -> MissedMutant   (scored, survived everywhere)
-//   else Timeout in any run        -> Timeout
-//   else (Unviable in every run)   -> Unviable       (never buildable anywhere)
-// The baseline entry (no scenario.Mutant) is carried through from the first
-// input unchanged; the top-level totals are recomputed from the merged set.
+// The Unviable-over-Missed order is the cross-platform truth: a mutant whose
+// replacement does not compile (e.g. `File: !Default`) fails the build on
+// EVERY platform that compiles it — cargo-mutants calls that Unviable — while
+// the platform that does NOT compile it (cfg-excluded) reports an inert
+// MissedMutant with Build+Test success. Broken Rust fails wherever it is
+// compiled, so an Unviable side proves compilation happened there and the
+// Missed side is the inert one; Missed must not outrank it. (In this repo a
+// genuine-Missed + Unviable pair would require a cfg-dependent type error —
+// a defect the Unviable label still surfaces.) Baseline entries (no
+// scenario.Mutant) carry through from the first input unchanged; the
+// top-level totals are recomputed from the merged set.
 //
 // Exit codes: 0 on success; 1 on unreadable/invalid input or bad usage.
 import { readFileSync, writeFileSync } from "node:fs";
@@ -66,7 +75,9 @@ function readOutcomes(path) {
 const docs = inputs.map(readOutcomes);
 
 // Worst-to-best ordering for a mutant seen with different outcomes across runs.
-const RANK = { CaughtMutant: 3, MissedMutant: 2, Timeout: 2, Unviable: 1 };
+// Caught > Timeout > Unviable > Missed: a real run beats a build failure beats
+// an inert pass (see the header comment for why Missed is last).
+const RANK = { CaughtMutant: 4, Timeout: 3, Unviable: 2, MissedMutant: 1 };
 function combine(summaries) {
   let best = null;
   for (const s of summaries) {
@@ -77,7 +88,7 @@ function combine(summaries) {
   return best ?? "Unviable";
 }
 
-const merged = new Map(); // name -> { chosen: entry, summaries: [] }
+const merged = new Map(); // name -> { entries: [], summaries: [] }
 let baseline = null;
 let firstDoc = null;
 
@@ -91,14 +102,11 @@ for (const doc of docs) {
     }
     let rec = merged.get(m.name);
     if (!rec) {
-      rec = { chosen: o, summaries: [] };
+      rec = { entries: [], summaries: [] };
       merged.set(m.name, rec);
     }
+    rec.entries.push(o);
     rec.summaries.push(o.summary);
-    // Prefer keeping the entry from a run whose summary equals the eventual
-    // merged outcome (so phase_results reflect the deciding run); revisited
-    // after all summaries are known, but a caught entry is a good early pick.
-    if (o.summary === "CaughtMutant") rec.chosen = o;
   }
 }
 
@@ -114,7 +122,11 @@ for (const [, rec] of merged) {
   else if (summary === "MissedMutant") missed += 1;
   else if (summary === "Timeout") timedOut += 1;
   else unviable += 1;
-  outcomes.push({ ...rec.chosen, summary });
+  // Keep the entry from the run that decided the outcome, so phase_results
+  // are the deciding run's evidence (e.g. the build failure of an Unviable).
+  const chosen =
+    rec.entries.find((e) => e.summary === summary) ?? rec.entries[0];
+  outcomes.push({ ...chosen, summary });
 }
 
 const combined = {
