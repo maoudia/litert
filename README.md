@@ -178,17 +178,16 @@ e.g. `v0.2.0`) builds everything and attaches it to the GitHub Release:
 | Linux x86_64 | `lmkit-x86_64-unknown-linux-gnu` | `.deb` + `.AppImage` + `lmkit-studio-x86_64.flatpak` |
 | Windows x86_64 | `lmkit-x86_64-pc-windows-msvc.exe` | `.msi` + `-setup.exe` (NSIS) |
 
-Every release asset ships with a **cosign keyless signature** (`.sig` + `.pem`
-beside it — the certificate identifies this repo's release workflow, so there
-is no key to manage or rotate) and an **SLSA build-provenance attestation**
-binding each asset to the workflow run and commit that built it. Verify
-either, for any downloaded asset:
+Every release asset ships with a **cosign keyless signature** (a single
+`.bundle` beside it — signature + certificate identifying this repo's release
+workflow, so there is no key to manage or rotate) and an **SLSA
+build-provenance attestation** binding each asset to the workflow run and
+commit that built it. Verify either, for any downloaded asset:
 
 ```bash
-# cosign signature (install cosign: https://github.com/sigstore/cosign)
+# cosign signature (cosign v3+: https://github.com/sigstore/cosign)
 cosign verify-blob \
-  --signature lmkit-x86_64-unknown-linux-gnu.sig \
-  --certificate lmkit-x86_64-unknown-linux-gnu.pem \
+  --bundle lmkit-x86_64-unknown-linux-gnu.bundle \
   --certificate-identity-regexp 'https://github\.com/maoudia/litertlm-tools/\.github/workflows/release\.yml@refs/(heads|tags)/' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   lmkit-x86_64-unknown-linux-gnu

@@ -281,13 +281,15 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          # Sign every asset; cosign writes <asset>.sig + <asset>.pem beside
-          # it and `files: dist/*` below attaches them to the release. The
-          # glob expands once before the first signature exists, and the case
-          # guard skips any stray .sig/.pem — signatures never sign themselves.
+          # Sign every asset; cosign v3 writes ONE verification bundle per
+          # asset (<asset>.bundle = signature + certificate + everything
+          # verify-blob needs) and `files: dist/*` below attaches the bundles
+          # to the release. The glob expands once before the first bundle
+          # exists, and the case guard skips any stray .sig/.pem/.bundle —
+          # signatures never sign themselves.
           for f in *; do
-            case "$f" in *.sig|*.pem) continue ;; esac
-            cosign sign-blob --yes "$f"
+            case "$f" in *.sig|*.pem|*.bundle) continue ;; esac
+            cosign sign-blob --yes --bundle "$f.bundle" "$f"
           done
           ls -la
       # zizmor: ignore[superfluous-actions] — kept deliberately: it reuses the
