@@ -155,17 +155,115 @@ jobs:
           # Crash detector: a crashed run leaves no outcomes file; the convert step would
           # fail on ENOENT anyway, but this makes the failure explicit here.
           test -f mutation-out/mutants.out/outcomes.json
-      # always: a floor regression (next step) must still leave the Allure
-      # results and the raw outcomes for the report.
-      - name: Convert mutation results to Allure
+      # Raw outcomes only. The Allure conversion + floor ratchet live in
+      # mutation-combine, which merges THIS run with the windows run: a
+      # #[cfg(windows)] mutant is only compiled on windows and a #[cfg(unix)]
+      # mutant only on unix, so neither platform alone can kill the other's
+      # mutants — the combined score is the honest one. Renamed
+      # mutants-ubuntu.json so combine can tell the platforms apart.
+      - uses: actions/upload-artifact@v7
         if: always()
-        run: node scripts/quality/mutation_allure.mjs mutation-out/mutants.out/outcomes.json allure-results-mutation
-      # Floor ratchet: absent floor file => bootstrap, exit 0; a regression
-      # exits 1 and fails this job — visible on main, does NOT block
-      # releases. The floor file is committed by the controller after the
-      # first main run; the workflow never creates it.
-      - name: Mutation floor ratchet
-        run: node scripts/quality/mutation_floor.mjs mutation-out/mutants.out/outcomes.json .quality/mutation-floor.json
+        with:
+          name: mutants-ubuntu.json
+          path: mutation-out/mutants.out/outcomes.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+  mutation-windows:
+    # The #[cfg(windows)] mutants (platform imp + identity_from_query) are only
+    # compiled here, so only a windows run can kill them. Best-effort sibling
+    # of the ubuntu job: mutation-combine falls back to the ubuntu-only score
+    # when this run is skipped or its runner never lands.
+    timeout-minutes: 90
+    runs-on: windows-latest
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # Tracks latest, same as the ubuntu job — the converters fail loudly on
+      # any outcomes.json schema change, which is the guard.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      - name: Mutation analysis
+        # shell: bash — git-bash ships on windows runners, so the exit-code
+        # tolerance logic stays byte-identical to the ubuntu job (2 = missed,
+        # 3 = timeout both mean "a run happened"; the ratchet is the gate).
+        shell: bash
+        run: |
+          cargo mutants --dir crates/core/src -j 4 --timeout 60 -o mutation-out || {
+            code=$?
+            [ "$code" -eq 2 ] || [ "$code" -eq 3 ] || exit "$code"
+          }
+          test -f mutation-out/mutants.out/outcomes.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutants-windows.json
+          path: mutation-out/mutants.out/outcomes.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+  mutation-combine:
+    # Merge the ubuntu + windows outcomes into the true cross-platform score
+    # and make THAT the ratcheted number + the Allure mutation section.
+    # needs: both, but always() — a failed/skipped windows run must still
+    # publish the ubuntu-only report (the fallback below handles the missing
+    # windows outcomes), so the mutation signal never silently disappears.
+    needs: [mutation, mutation-windows]
+    if: always() && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push') && github.event.workflow_run.conclusion != 'cancelled'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: mutants-ubuntu.json
+          path: ubuntu-out
+      - uses: actions/download-artifact@v8
+        continue-on-error: true # windows run failed/skipped => no artifact
+        with:
+          name: mutants-windows.json
+          path: windows-out
+      - name: Merge outcomes + score
+        run: |
+          set -euo pipefail
+          # `find` locates the outcomes file whatever internal layout the
+          # artifact download produced (root vs nested), so the merge never
+          # depends on a path assumption.
+          U=$(find ubuntu-out -name outcomes.json -print -quit 2>/dev/null || true)
+          W=$(find windows-out -name outcomes.json -print -quit 2>/dev/null || true)
+          if [ -z "$U" ]; then
+            echo "::error::no ubuntu outcomes artifact to combine"
+            exit 1
+          fi
+          if [ -n "$W" ]; then
+            node scripts/quality/merge_mutations.mjs "$U" "$W" -o combined.json
+          else
+            echo "::warning::windows outcomes missing — scoring ubuntu only"
+            cp "$U" combined.json
+          fi
+          node scripts/quality/mutation_allure.mjs combined.json allure-results-mutation
+          # Floor ratchet on the COMBINED score. The committed floor is the
+          # ubuntu-only 0.8201; the combined score only rises above it (a
+          # windows-killed mutant can only add caught), so this never
+          # false-regresses. Re-arm the floor to the observed combined score
+          # once the first windows run lands.
+          node scripts/quality/mutation_floor.mjs combined.json .quality/mutation-floor.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -176,13 +274,13 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: mutants.json
-          path: mutation-out/mutants.out/outcomes.json
+          name: mutants-combined.json
+          path: combined.json
           retention-days: 30
           if-no-files-found: ignore
 
   pages:
-    needs: [tests, mutation]
+    needs: [tests, mutation-combine]
     # Publish even when a test job failed: the reports are how humans see
     # why. Skip PR-triggered runs (see the top-of-file guard) and a
     # cancelled triggering CI run.
