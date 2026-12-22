@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use lmkit_core::{config, openai::passthrough_capture, supervisor};
 
 /// One import request as it arrives on the command wire. The JS side
-/// sends `hfRepo`/`hfToken` (Tauri 2 camelCase convention); serde maps
+/// sends `hfRepo`/`hfToken` (camelCase wire convention); serde maps
 /// them onto the snake_case fields.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +26,7 @@ pub struct ImportRequest {
 /// Models commands with the environment-derived values injected:
 /// `state_dir` holds config state, `bin_env` stands in for
 /// `$LITERT_LM_BIN`, and `home`/`cwd` feed the binary resolution chain.
+#[derive(Clone, Debug)]
 pub struct ModelCmds {
     pub state_dir: PathBuf,
     pub bin_env: Option<String>,

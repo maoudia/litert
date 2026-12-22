@@ -376,3 +376,23 @@ fn chat_models_server_down_errors() {
     let err = openai::models(&host, port).unwrap_err();
     assert!(err.contains("is the server running"), "{err}");
 }
+
+#[test]
+fn request_system_overrides_config() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "model = \"m\"\nsystem = \"from config\"\n",
+    )
+    .unwrap();
+    let cmds = ChatCmds {
+        state_dir: dir.path().to_path_buf(),
+        env_model: None,
+    };
+    let from_req = cmds
+        .effective_with_system(None, Some("from request"))
+        .unwrap();
+    assert_eq!(from_req.system.as_deref(), Some("from request"));
+    let from_cfg = cmds.effective(None).unwrap();
+    assert_eq!(from_cfg.system.as_deref(), Some("from config"));
+}
