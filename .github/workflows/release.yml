@@ -81,6 +81,14 @@ jobs:
   # LMKit Studio bundles: same 4-target matrix as the CLI build; the staged
   # files feed the release job's dist/* merge like the CLI artifacts do.
   studio-bundle:
+    # Serialize after build: the macOS runner pool supplies ~2 concurrent
+    # macos-latest runners. With build (2 macOS) and studio-bundle (2 macOS)
+    # running concurrently, 4 macOS jobs compete and the pool cancels the
+    # excess — proven across four v0.3.0 release attempts (the identical
+    # build succeeds in ~90s whenever it gets a runner). This dependency
+    # drops peak macOS concurrency to 2 (build phase, then studio phase),
+    # fitting the pool's supply while keeping EVERY release asset.
+    needs: [build]
     # The tauri bundler's rpm step has a history of pathologically slow
     # compression on GH runners (tauri#11478, tauri#15698); fail loudly
     # instead of running for hours if that regresses.
