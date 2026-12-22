@@ -158,13 +158,22 @@ pub fn stop_with_grace(state_dir: &Path, grace: Duration) -> Result<bool, String
 #[cfg(unix)]
 fn wait_dead(pid: u32, grace: Duration) -> bool {
     let deadline = Instant::now() + grace;
-    while Instant::now() < deadline {
+    while !deadline_passed(Instant::now(), deadline) {
         if !platform::alive(pid) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     false
+}
+
+/// Pure boundary decision for `wait_dead`: the grace window is spent once
+/// `now` reaches `deadline` (inclusive). Extracted so the equality case is
+/// unit-testable — in the real loop `Instant::now() == deadline` is a
+/// nanosecond-exact coincidence no sleep-based test can force.
+#[cfg(unix)]
+fn deadline_passed(now: Instant, deadline: Instant) -> bool {
+    now >= deadline
 }
 
 /// Pid of the server we started, if it is still alive.
@@ -338,6 +347,19 @@ mod tests {
         assert_eq!(read_pid(dir.path()), None);
         fs::write(pid_file(dir.path()), " 4242\n").unwrap();
         assert_eq!(read_pid(dir.path()), Some(4242));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deadline_boundary_is_inclusive_and_ordered() {
+        let t = Instant::now();
+        let later = t + Duration::from_secs(1);
+        // Before the deadline: keep waiting (window not spent).
+        assert!(!deadline_passed(t, later));
+        // Exactly at the deadline: the grace window is spent.
+        assert!(deadline_passed(t, t));
+        // Past the deadline: spent.
+        assert!(deadline_passed(later, t));
     }
 
     #[test]

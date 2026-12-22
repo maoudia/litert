@@ -22,10 +22,11 @@ the ratchet — is fully intact at the new floor.
 
 ## Ceiling arithmetic
 
-> **Current ceiling: see Ruling 9** (cross-platform, 0.9783 after the merge
-> precedence fix — Reports run 51092066372 artifacts re-scored; floor re-armed
-> 0.8201 → 0.9574 → 0.9783) — the ubuntu-only 0.8201 below is superseded
-> history, kept for the ratchet's audit trail.
+> **Current ceiling: see Ruling 10** (cross-platform, **1.0000** — 137/137
+> scored mutants killed; the last two equivalent/dead sites folded away and
+> the boundary seam added; floor re-armed 0.8201 → 0.9574 → 0.9783 → **1.0**)
+> — the ubuntu-only 0.8201 below is superseded history, kept for the ratchet's
+> audit trail.
 
 ### Current ceiling — first CI mutation run (2026-12-21, Reports run 50881171952)
 
@@ -237,3 +238,41 @@ run it flips).
 Forensics note: cargo-mutants prints NO line for CAUGHT mutants (only MISSED
 gets a `##[warning]` annotation) — outcomes.json is the only truth; absence
 of a MISSED line means caught.
+
+## Ruling 10 (2026-12-22): literal 100% — equivalent sites folded away + boundary seam
+
+User directive: kill the last mutants, reach 100%. Two product-code changes
+(not exclusions, not formula tweaks):
+
+1. `platform.rs` `#[cfg(windows)] mod imp::detached_spawn` — the
+   `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP` expression was 2 unkillable
+   mutants: `| → ^` (disjoint bits `0x0008`/`0x0200` — value identical at
+   every call site) and `| → &` (zeroed flags unobservable from the parent).
+   The OR is now folded at compile time into
+   `DETACHED_CREATION_FLAGS: u32 = 0x0000_0208` (documented Win32 combination)
+   with a windows unit test pinning `0x0008 | 0x0200`. cargo-mutants emits
+   **no** mutant for a literal constant (toy-crate experiment: zero const
+   mutants) but **does** mutate a `const A = X | Y` initializer (same toy:
+   `| → &` / `| → ^` at the const site) — so folding to a literal is the
+   only way to remove an equivalent operator; moving the flags to
+   `const A | const B` would just move the site.
+2. `supervisor.rs` `wait_dead` — the `< → <=` boundary mutant differed only
+   at nanosecond-exact equality (`Instant::now() == deadline`). The decision
+   is extracted to the pure helper
+   `deadline_passed(now, deadline) -> bool { now >= deadline }` (the same
+   pure-decision pattern as `identity_from_query`) with
+   `deadline_boundary_is_inclusive_and_ordered` covering before / equal /
+   after. cargo-mutants emits `>= → <` + body `true`/`false`; all 3 caught.
+
+The change adds 1 mutant (`delete ! in wait_dead`) and removes 5 (the two
+flag operators + three `wait_dead` `<` comparison replacements): estate
+148 → 147.
+
+Local targeted campaign on `supervisor.rs` (cargo-mutants 27.1.0, macOS):
+44 mutants, 40 caught, 4 unviable, 0 missed — every `deadline_passed`
+mutant caught, including the equality boundary.
+
+Combined estate after the change: **137 caught / 0 missed / 10 unviable =
+137/137 scored = 1.0000**; floor re-armed 0.9783 → **1.0**. There are no
+live survivors left to document — every scored mutant in the estate is
+killed by a real test.

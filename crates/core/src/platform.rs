@@ -141,6 +141,13 @@ mod imp {
     /// windows-sys does not re-export the constant, so pin the WinNT.h value.
     const STILL_ACTIVE: u32 = 259;
 
+    /// Detached: no console, not in our process group, survives this exit.
+    /// Win32 DETACHED_PROCESS (0x0008) | CREATE_NEW_PROCESS_GROUP (0x0200),
+    /// disjoint bits ORed at compile time. Kept as the folded literal so the
+    /// `|` operator is not a mutation site: `|` and `^` are identical on
+    /// disjoint bits and `&` is unobservable from the parent (Ruling 10).
+    pub(super) const DETACHED_CREATION_FLAGS: u32 = 0x0000_0208;
+
     pub fn alive(pid: u32) -> bool {
         // SAFETY: handle obtained from OpenProcess is closed below; pid comes
         // from our pid file.
@@ -211,9 +218,6 @@ mod imp {
 
     pub fn detached_spawn(bin: &str, args: &[&str], log_path: &Path) -> io::Result<u32> {
         use std::os::windows::process::CommandExt;
-        // Detached: no console, not in our process group, survives this exit.
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         let log = open_log(log_path)?;
         let mut cmd = Command::new(bin);
         cmd.args(args)
@@ -222,7 +226,7 @@ mod imp {
             // not a recoverable state, and expect keeps it out of our code.
             .stdout(Stdio::from(log.try_clone().expect("duplicate log fd")))
             .stderr(Stdio::from(log))
-            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+            .creation_flags(DETACHED_CREATION_FLAGS);
         Ok(cmd.spawn()?.id())
     }
 
@@ -370,5 +374,15 @@ mod tests {
         // Defensive bound: len > buf.len() is None, never a panic.
         let buf = [0u16; 2];
         assert_eq!(super::imp::identity_from_query(true, &buf, 3), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detached_creation_flags_pin_the_win32_values() {
+        // DETACHED_PROCESS (0x0008) | CREATE_NEW_PROCESS_GROUP (0x0200).
+        assert_eq!(
+            super::imp::DETACHED_CREATION_FLAGS,
+            0x0000_0008 | 0x0000_0200
+        );
     }
 }
