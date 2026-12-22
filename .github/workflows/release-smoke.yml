@@ -3,7 +3,8 @@ name: Release smoke
 # The release pipeline's seatbelt (adapted from RetroBoard's production smoke):
 # after the Release workflow completes, download the published assets, verify
 # the full expected set exists and is non-empty, and RUN the Linux CLI binary.
-# This has never run on a real tag — the first real release is its verification.
+# First real run: v0.3.0 (Reports-era run 51065578832, success — all 22 assets
+# present, the Linux CLI executed).
 on:
   # zizmor: the run only reads repository state (the release assets of the tag
   # the Release workflow just published); nothing of a pull request is checked

@@ -22,6 +22,10 @@ the ratchet — is fully intact at the new floor.
 
 ## Ceiling arithmetic
 
+> **Current ceiling: see Ruling 9** (cross-platform, 0.9574 verified —
+> Reports run 51085048572; floor re-armed 0.8201 → 0.9574) — the ubuntu-only
+> 0.8201 below is superseded history, kept for the ratchet's audit trail.
+
 ### Current ceiling — first CI mutation run (2026-12-21, Reports run 50881171952)
 
 `cargo mutants --dir crates/core/src -j 4 --timeout 60`, cargo-mutants
@@ -162,3 +166,61 @@ was re-armed at the CI-verified ceiling. This is the residuals mechanism
 working as designed — an estate change documented, justified, and ratcheted —
 not a lowering of the gate: a future killed-mutant regression still fails
 the ratchet at 0.8201.
+
+## Ruling 9 (2026-12-22): the cross-platform ceiling — windows job landed
+
+The `mutation-windows` job (reports.yml) ran the same `cargo mutants`
+campaign on `windows-latest` (Reports run 51068843513, commit 5cc8d1a);
+`scripts/quality/merge_mutations.mjs` folds the two platforms' outcomes by
+mutant name — caught on EITHER platform = caught. Sections A + C (the 24
+`#[cfg(windows)]` mutants) are now killable: the windows runner compiles
+them, and the windows unit tests execute them.
+
+**Combined result: 133 caught / 141 scored = 0.9433** (8 missed, 0 timeout,
+7 unviable). The arithmetic closes exactly:
+
+- 133 = ubuntu 114 + windows 19 (the 8 `identity_from_query` mutants via
+  the M6 windows unit tests + 11 of section A's `alive`/`terminate`/
+  `process_identity` mutants via the windows unit tests).
+- 7 unviable = the ubuntu run's 9 build-failure mutants minus 2 whose
+  opposite platform reports an inert `MissedMutant` (merge precedence
+  `Missed > Unviable` promotes them — see the misclassification below).
+
+**The 8 misses, classified by cross-platform truth** (the ubuntu-only view
+calls them all "missed"; the platform-resolved truth differs):
+
+| mutant | truth | why |
+|---|---|---|
+| platform.rs:213:9 body → `Ok(1)` | **killable — killed** | windows twin test (commit e6c7bcc): the only `detached_spawn` test was `#![cfg(unix)]`, so nothing on the windows runner called the function. The twin asserts `pid > 1` (a real user pid is never 0/1) + `log.exists()`. |
+| platform.rs:213:9 body → `Ok(0)` | **killable — killed** | same twin test. |
+| platform.rs:122:9 body → `Ok(Default::default())` | unviable (misclassified) | `File: !Default` — the replacement does not compile where the fn IS compiled (unix); on windows the cfg(excl) side reports an inert Missed, which the merge promotes. Build exit 101, never ran. |
+| platform.rs:230:9 body → `Ok(Default::default())` | unviable (misclassified) | same mechanism, windows side (`File: !Default`); ubuntu's inert Missed promotes it. |
+| supervisor.rs:160:35 `+` → `*` | unviable (misclassified) | `Instant * Duration` does not exist — build exit 101, never ran. (The `+` → `-` mutant at the same site IS caught: the site is covered.) |
+| platform.rs:225:46 `\|` → `^` | equivalent | `0x0008` and `0x0200` share no bits: `\|` ≡ `^` identically. Untestable by definition. |
+| supervisor.rs:161:26 `<` → `<=` | equivalent | section B (nanosecond-exact boundary). |
+| platform.rs:225:46 `\|` → `&` | observability-limited | zeroes the creation flags; the flag value is not observable through `detached_spawn`'s return value (pid + log). Killing it would require inspecting the child's console/process-group attributes from inside the child. Registered, not "inconvenient". |
+
+**After the twin test: 135/141 = 0.9574 — the true ceiling.**
+Every killable mutant in the estate is then killed; the 6 remaining misses
+are 3 unviable-misclassified + 2 equivalent + 1 observability-limited.
+
+**Verification (Reports run 51085048572, commit 19e684d): 135 caught / 141
+scored = 0.9574, floor ratchet PASS** — the twin test killed both 213:9
+mutants, and the floor was re-armed 0.8201 → 0.9574 at this verified score.
+
+**One race found and fixed on the way (155:21, `alive`'s `&&` → `||`).**
+The intermediate run (9b03811) flipped it caught → missed: the mutant is
+caught only when `OpenProcess` on the dead pid succeeds (the process object
+still lingering after teardown); when teardown completes first, `OpenProcess`
+fails, `alive()` returns false via the early return, and the mutant survives
+the `!alive` assertion. The old test passed through either path — it never
+forced the exit-code path. Fix (commit 19e684d): `dead_pid()` pins the
+windows process object (`mem::forget(child)`, windows-only) so
+`GetExitCodeProcess` runs deterministically. Verified: 155:21 has no MISSED
+line in run 51085048572 — stably caught. This also removed a ±1 ratchet-noise
+source (a racy catch under a strict `>=` floor false-regresses on whichever
+run it flips).
+
+Forensics note: cargo-mutants prints NO line for CAUGHT mutants (only MISSED
+gets a `##[warning]` annotation) — outcomes.json is the only truth; absence
+of a MISSED line means caught.
