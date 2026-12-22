@@ -258,6 +258,13 @@ mod tests {
         let mut child = cmd.spawn().expect("spawn helper");
         let pid = child.id();
         child.wait().expect("wait helper");
+        // windows: keep the process handle open so the process object outlives
+        // the test. alive()'s exit-code path (GetExitCodeProcess on a dead
+        // pid) is then deterministic — without the pin, OpenProcess may fail
+        // after teardown and the && -> || mutant of alive() survives the
+        // !alive assertion by the early return instead of the exit code.
+        #[cfg(windows)]
+        std::mem::forget(child);
         pid
     }
 
