@@ -41,10 +41,9 @@ lmkit stop                         # terminate it
   backend pickers, and cancellation that keeps the partial turn.
 - **Model registry management** — import from Hugging Face, list, rename,
   delete; all passed through to `litert-lm` with its raw output.
-- **Desktop app** — LMKit Studio (GPUI, native): server, chat, models and
-  settings views over the same core — with live log filtering, persistent
-  chat sessions, Markdown export, system-prompt presets, tokens/sec and
-  keyboard shortcuts.
+- **Desktop app** — LMKit Studio (GPUI, native): serving statistics, chat with
+  a model picker, model library and downloads, harness integrations and logs,
+  over the same core.
 - **Hexagonal core** — `lmkit-core` holds the domain logic (process
   supervisor, OpenAI client, config, logs) with no CLI/GUI dependencies; the
   CLI and the studio are thin shells driving one protocol and one
@@ -104,8 +103,7 @@ Cargo workspace:
   OpenAI-compatible client, and the process supervisor. No CLI/GUI deps.
 - `crates/cli` — `lmkit`: the clap command-line tool, a thin shell over
   the core.
-- `crates/studio` — `lmkit-studio`: the native GPUI desktop app (Server,
-  Chat, Models and Settings views).
+- `crates/studio` — `lmkit-studio`: the native GPUI desktop app.
 
 Both binaries share one core; the CLI and the studio drive the same server
 and the same `~/.lmkit` state.
@@ -131,23 +129,46 @@ The crate-by-crate breakdown is in [Repository layout](#repository-layout).
 The native GPUI app in `crates/studio` (no webview, no Node runtime). It
 keeps the command layer over `lmkit-core` and renders:
 
-- **Server view** — status card (running state, pid, `host:port`, effective
-  binary and its source), Start/Stop buttons, and a live-follow server log
-  tail with a case-insensitive text filter, level filter and Refresh button.
-- **Chat view** — streaming replies, model picker, Stop button (aborts at the
-  next token boundary and keeps the partial text), persistent sessions in
-  `~/.lmkit/sessions`, copy-message, Markdown export to Downloads, system
-  prompt presets, and a tokens/sec readout.
-- **Models view** — registry ops (list, import, rename, delete) that pass
-  through to `litert-lm` and show its raw output. Imports have no cancel — a
-  running import runs to completion.
-- **Settings view** — a `config.toml` editor whose Save stays disabled until
-  a load succeeds, so a broken file is never overwritten.
+| | |
+| --- | --- |
+| ![Status page](docs/screenshots/status.png) | ![Chat](docs/screenshots/chat.png) |
+| ![Models](docs/screenshots/models.png) | ![Downloads](docs/screenshots/downloads.png) |
 
-Keyboard shortcuts: `Cmd/Ctrl+1…4` switch tabs, `Left`/`Right` and
-`Home`/`End` move across tabs (or the caret inside a text field), `Cmd/Ctrl+N`
-starts a new chat, `Cmd/Ctrl+K` focuses the chat input, `Enter` sends,
-`Shift+Enter` inserts a newline, and `Esc` cancels the running turn.
+- **Status** — server state and Restart/Stop, token counts, time to first token
+  and generation speed (per session or all time), requests by hour, memory,
+  GPU load and uptime.
+- **Server** — listen on this computer, the local network or any address you
+  type, port, which name the URLs carry (`127.0.0.1`, `localhost`, host name
+  or LAN IP), endpoint URLs with Copy, and start-on-launch.
+- **Logs** — one row per event with text and level filters.
+- **Chat** — markdown replies with copyable code blocks, attachments (images,
+  audio, text files; button or drag and drop), voice input, a thinking toggle,
+  model picker, GPU/NPU/CPU switch that reloads the model, Regenerate, saved
+  sessions, presets and Markdown export. Each reply shows the accelerator,
+  prefill and decode speed, and time to first token. Voice needs `ffmpeg` and a
+  model that takes audio (Gemma 4 does). The server counts thinking tokens but
+  does not send the thoughts. The first run on NPU is slower while the model
+  is prepared, and the app says so while you wait.
+- **Models** — Load on Auto, GPU, NPU or CPU; Eject restarts the server (it
+  has no unload call). Rename, delete and import.
+- **Downloads** — `litert-community` models from Hugging Face, small ones
+  (≤ 1 GB) by default, filterable by NPU or GPU vendor, with download
+  progress.
+- **Integrations** — copyable setup for OpenCode, Codex, OpenAI SDKs and curl.
+  Claude Code is not supported: `litert-lm` serves no Anthropic API.
+- **Settings** — a `config.toml` editor whose Save stays disabled until a load
+  succeeds, so a broken file is never overwritten. System, Light and Dark
+  themes switch from the sidebar.
+
+Token statistics cover chats made in the app, which records them in
+`~/.lmkit/stats.jsonl`; the server keeps none. Request counts come from
+`server.log` and cover every client. Memory, CPU, GPU and power readings are macOS only; power is the whole computer.
+
+Keyboard shortcuts: `Cmd/Ctrl+1…5` switch to Status, Chat, Models, Settings
+and Logs, `Left`/`Right` and `Home`/`End` move across tabs (or the caret inside
+a text field), `Cmd/Ctrl+N` starts a new chat, `Cmd/Ctrl+K` focuses the chat
+input, `Enter` sends, `Shift+Enter` inserts a newline, and `Esc` cancels the
+running turn.
 
 Dev run (`mise run setup` first for the `litert-lm` venv):
 

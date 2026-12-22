@@ -22,12 +22,50 @@ struct ChatRequest<'a> {
     /// plain JSON body and the SSE parser sees nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     stream: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stream_options: Option<StreamOptions>,
+    /// `"none"` turns thinking off, any level turns it on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct StreamOptions {
+    include_usage: bool,
+}
+
+/// Token counts the server reports for one response.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_tokens: u64,
+    pub reasoning_tokens: u64,
 }
 
 #[derive(Serialize)]
 struct Message<'a> {
     role: &'a str,
-    content: &'a str,
+    content: Content<'a>,
+}
+
+/// Plain text, or the parts array multimodal messages need.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Content<'a> {
+    Text(&'a str),
+    Parts(Vec<Value>),
+}
+
+impl<'a> Content<'a> {
+    fn new(text: &'a str, attached: &[Value]) -> Self {
+        if attached.is_empty() {
+            return Content::Text(text);
+        }
+        let mut parts = vec![serde_json::json!({"type": "text", "text": text})];
+        parts.extend_from_slice(attached);
+        Content::Parts(parts)
+    }
 }
 
 /// Speaker of a conversation-history message. Deserializes from the
@@ -44,6 +82,17 @@ pub enum Role {
 pub struct HistoryMsg {
     pub role: Role,
     pub content: String,
+    /// Images and audio, as OpenAI content parts.
+    #[serde(default)]
+    pub parts: Vec<Value>,
+}
+
+/// What a turn carries beyond its text.
+#[derive(Clone, Debug, Default)]
+pub struct Extras {
+    pub parts: Vec<Value>,
+    /// `None` leaves the model's default.
+    pub thinking: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -57,12 +106,12 @@ fn build_messages<'a>(system: Option<&'a str>, prompt: &'a str) -> Vec<Message<'
     if let Some(system) = system {
         messages.push(Message {
             role: "system",
-            content: system,
+            content: Content::Text(system),
         });
     }
     messages.push(Message {
         role: "user",
-        content: prompt,
+        content: Content::Text(prompt),
     });
     messages
 }
@@ -74,12 +123,13 @@ fn build_messages_with_history<'a>(
     system: Option<&'a str>,
     history: &'a [HistoryMsg],
     prompt: &'a str,
+    attached: &[Value],
 ) -> Vec<Message<'a>> {
     let mut messages = Vec::new();
     if let Some(system) = system {
         messages.push(Message {
             role: "system",
-            content: system,
+            content: Content::Text(system),
         });
     }
     for msg in history {
@@ -89,14 +139,33 @@ fn build_messages_with_history<'a>(
         };
         messages.push(Message {
             role,
-            content: &msg.content,
+            content: Content::new(&msg.content, &msg.parts),
         });
     }
     messages.push(Message {
         role: "user",
-        content: prompt,
+        content: Content::new(prompt, attached),
     });
     messages
+}
+
+/// The address to connect to for a server listening on `host`. A wildcard
+/// is not connectable everywhere (Windows refuses it), so it means loopback.
+pub fn client_host(host: &str) -> &str {
+    match host {
+        "0.0.0.0" => "127.0.0.1",
+        "::" => "::1",
+        _ => host,
+    }
+}
+
+fn url(host: &str, port: u16, path: &str) -> String {
+    let host = client_host(host);
+    if host.contains(':') {
+        format!("http://[{host}]:{port}{path}")
+    } else {
+        format!("http://{host}:{port}{path}")
+    }
 }
 
 /// POST /v1/chat/completions and return the assistant reply.
@@ -108,13 +177,15 @@ pub fn chat(
     system: Option<&str>,
     max_tokens: Option<u32>,
 ) -> Result<String, String> {
-    let url = format!("http://{host}:{port}/v1/chat/completions");
+    let url = url(host, port, "/v1/chat/completions");
     let body = ureq::post(&url)
         .send_json(&ChatRequest {
             model,
             messages: build_messages(system, prompt),
             max_tokens,
             stream: None,
+            stream_options: None,
+            reasoning_effort: None,
         })
         .map_err(|e| format!("{e} (is the server running? try: lmkit start)"))?
         .body_mut()
@@ -138,17 +209,19 @@ pub fn chat_stream(
     max_tokens: Option<u32>,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let url = format!("http://{host}:{port}/v1/chat/completions");
+    let url = url(host, port, "/v1/chat/completions");
     let response = ureq::post(&url)
         .send_json(&ChatRequest {
             model,
             messages: build_messages(system, prompt),
             max_tokens,
             stream: Some(true),
+            stream_options: None,
+            reasoning_effort: None,
         })
         .map_err(|e| format!("{e} (is the server running? try: lmkit start)"))?;
     let mut reader = BufReader::new(response.into_body().into_reader());
-    sse_loop(&mut reader, out)
+    sse_loop(&mut reader, out).map(|_| ())
 }
 
 /// Like `chat_stream`, but resends prior conversation turns so the model
@@ -163,9 +236,10 @@ pub fn chat_stream_with_history(
     prompt: &str,
     system: Option<&str>,
     max_tokens: Option<u32>,
+    extras: &Extras,
     out: &mut dyn Write,
-) -> Result<(), String> {
-    let url = format!("http://{host}:{port}/v1/chat/completions");
+) -> Result<Option<Usage>, String> {
+    let url = url(host, port, "/v1/chat/completions");
     // Per-call agent applying STREAM_READ_TIMEOUT to each transport read.
     // Only this history-streaming path carries the timeout; the CLI's
     // `chat`/`chat_stream`/`serve` keep ureq's defaults (frozen behavior).
@@ -178,9 +252,13 @@ pub fn chat_stream_with_history(
         .post(&url)
         .send_json(&ChatRequest {
             model,
-            messages: build_messages_with_history(system, history, prompt),
+            messages: build_messages_with_history(system, history, prompt, &extras.parts),
             max_tokens,
             stream: Some(true),
+            stream_options: Some(StreamOptions {
+                include_usage: true,
+            }),
+            reasoning_effort: extras.thinking.map(|on| if on { "high" } else { "none" }),
         })
         .map_err(|e| format!("{e} (is the server running? try: lmkit start)"))?;
     let mut reader = BufReader::new(response.into_body().into_reader());
@@ -210,9 +288,22 @@ pub fn send_turn(
     Ok(())
 }
 
+fn usage(payload: &str) -> Option<Usage> {
+    let value: Value = serde_json::from_str(payload).ok()?;
+    let count = |path: &str| value.pointer(path).and_then(Value::as_u64);
+    Some(Usage {
+        prompt_tokens: count("/usage/prompt_tokens")?,
+        completion_tokens: count("/usage/completion_tokens")?,
+        cached_tokens: count("/usage/prompt_tokens_details/cached_tokens").unwrap_or(0),
+        reasoning_tokens: count("/usage/completion_tokens_details/reasoning_tokens").unwrap_or(0),
+    })
+}
+
 /// Read an SSE stream, writing delta tokens to `out` until `[DONE]` or EOF.
-fn sse_loop(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<(), String> {
+/// Returns the usage chunk when the server sent one.
+fn sse_loop(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<Option<Usage>, String> {
     let mut line = String::new();
+    let mut counted = None;
     loop {
         line.clear();
         let n = reader
@@ -227,6 +318,7 @@ fn sse_loop(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<(), String>
         if payload.trim() == "[DONE]" {
             break;
         }
+        counted = usage(payload).or(counted);
         if let Some(text) = delta_content(payload) {
             out.write_all(text.as_bytes())
                 .map_err(|e| format!("failed to write output: {e}"))?;
@@ -234,7 +326,7 @@ fn sse_loop(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<(), String>
                 .map_err(|e| format!("failed to write output: {e}"))?;
         }
     }
-    Ok(())
+    Ok(counted)
 }
 
 /// Public for the fuzz target (`fuzz/fuzz_targets/sse_delta.rs`); behavior
@@ -249,7 +341,7 @@ pub fn delta_content(payload: &str) -> Option<String> {
 
 /// GET /v1/models; returns model ids/names.
 pub fn models(host: &str, port: u16) -> Result<Vec<String>, String> {
-    let url = format!("http://{host}:{port}/v1/models");
+    let url = url(host, port, "/v1/models");
     let body = ureq::get(&url)
         .call()
         .map_err(|e| format!("{e} (is the server running?)"))?
@@ -273,7 +365,7 @@ fn model_ids(body: &Value) -> Vec<String> {
 
 /// POST /v1/embeddings; returns the embedding vector as JSON.
 pub fn embed(host: &str, port: u16, model: &str, input: &str) -> Result<Value, String> {
-    let url = format!("http://{host}:{port}/v1/embeddings");
+    let url = url(host, port, "/v1/embeddings");
     let body = ureq::post(&url)
         .send_json(&EmbedRequest { model, input })
         .map_err(|e| format!("{e} (is the server running?)"))?
@@ -295,7 +387,7 @@ pub fn embed(host: &str, port: u16, model: &str, input: &str) -> Result<Value, S
 /// reachable inputs) the two orders are identical; at `timeout <= 0` this
 /// returns Err immediately instead of making one probe attempt.
 pub fn wait_ready(host: &str, port: u16, timeout: Duration) -> Result<(), String> {
-    let url = format!("http://{host}:{port}/v1/models");
+    let url = url(host, port, "/v1/models");
     let deadline = Instant::now() + timeout;
     loop {
         if Instant::now() >= deadline {
@@ -335,12 +427,21 @@ mod tests {
     use crate::test_io::{FailingReader, FailingWriter, spawn_json_server};
 
     #[test]
+    fn a_wildcard_listen_address_connects_to_loopback() {
+        assert_eq!(url("0.0.0.0", 1, "/v1"), "http://127.0.0.1:1/v1");
+        assert_eq!(url("::", 1, "/v1"), "http://[::1]:1/v1");
+        assert_eq!(url("example", 1, "/v1"), "http://example:1/v1");
+    }
+
+    #[test]
     fn chat_request_serializes_openai_shape() {
         let req = ChatRequest {
             model: "m.litertlm",
             messages: build_messages(Some("be brief"), "Hi"),
             max_tokens: None,
             stream: None,
+            stream_options: None,
+            reasoning_effort: None,
         };
         let value = serde_json::to_value(&req).unwrap();
         assert_eq!(value["model"], "m.litertlm");
@@ -356,6 +457,8 @@ mod tests {
             messages: build_messages(None, "Hi"),
             max_tokens: Some(7),
             stream: Some(true),
+            stream_options: None,
+            reasoning_effort: None,
         };
         let value = serde_json::to_value(&req).unwrap();
         assert_eq!(value["stream"], true);
@@ -454,13 +557,15 @@ mod tests {
             HistoryMsg {
                 role: Role::User,
                 content: "q1".into(),
+                parts: Vec::new(),
             },
             HistoryMsg {
                 role: Role::Assistant,
                 content: "a1".into(),
+                parts: Vec::new(),
             },
         ];
-        let messages = build_messages_with_history(Some("be brief"), &history, "q2");
+        let messages = build_messages_with_history(Some("be brief"), &history, "q2", &[]);
         let value = serde_json::to_value(messages).unwrap();
         assert_eq!(value[0]["role"], "system");
         assert_eq!(value[1]["role"], "user");
@@ -474,7 +579,7 @@ mod tests {
 
     #[test]
     fn history_without_system_or_history_matches_plain_shape() {
-        let messages = build_messages_with_history(None, &[], "Hi");
+        let messages = build_messages_with_history(None, &[], "Hi", &[]);
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].role, "user");
     }
@@ -579,16 +684,32 @@ mod tests {
     }
 
     #[test]
+    fn the_usage_chunk_is_returned_and_adds_no_text() {
+        let stream = "data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}],\"usage\":null}\n\
+                      data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}\n\
+                      data: [DONE]\n";
+        let mut out = Vec::new();
+        let counted = sse_loop(&mut stream.as_bytes(), &mut out).unwrap();
+        assert_eq!(out, b"a");
+        assert_eq!(
+            counted.map(|u| (u.prompt_tokens, u.completion_tokens)),
+            Some((12, 3))
+        );
+    }
+
+    #[test]
     fn chat_stream_with_history_writes_tokens() {
         let (port, handle) = spawn_sse_server(&["Hel", "lo", "héllo🌍", "!"]);
         let history = vec![
             HistoryMsg {
                 role: Role::User,
                 content: "q1".into(),
+                parts: Vec::new(),
             },
             HistoryMsg {
                 role: Role::Assistant,
                 content: "a1".into(),
+                parts: Vec::new(),
             },
         ];
         let mut out = Collector::default();
@@ -600,6 +721,7 @@ mod tests {
             "q2",
             Some("be brief"),
             None,
+            &Extras::default(),
             &mut out,
         )
         .unwrap();
@@ -633,11 +755,22 @@ mod tests {
                     Role::Assistant
                 },
                 content: turn.clone(),
+                parts: Vec::new(),
             })
             .collect();
         let mut out = Collector::default();
-        chat_stream_with_history("127.0.0.1", port, "m", &history, "q", None, None, &mut out)
-            .unwrap();
+        chat_stream_with_history(
+            "127.0.0.1",
+            port,
+            "m",
+            &history,
+            "q",
+            None,
+            None,
+            &Extras::default(),
+            &mut out,
+        )
+        .unwrap();
         let request = handle.join().unwrap();
         // Stream completed; tokens concatenated exactly, as with a small body.
         assert_eq!(String::from_utf8(out.0).unwrap(), "big-body!");
@@ -656,8 +789,18 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener); // guaranteed closed port
         let mut out = Collector::default();
-        let err = chat_stream_with_history("127.0.0.1", port, "m", &[], "Hi", None, None, &mut out)
-            .unwrap_err();
+        let err = chat_stream_with_history(
+            "127.0.0.1",
+            port,
+            "m",
+            &[],
+            "Hi",
+            None,
+            None,
+            &Extras::default(),
+            &mut out,
+        )
+        .unwrap_err();
         assert!(err.contains("is the server running"));
     }
 

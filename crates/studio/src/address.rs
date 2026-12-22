@@ -1,0 +1,90 @@
+//! The host clients use to reach the server, as offered to the user. The
+//! listen address says who may connect; this says which name to hand out.
+
+use std::net::UdpSocket;
+use std::path::Path;
+use std::process::Command;
+use std::sync::OnceLock;
+
+fn file(state_dir: &Path) -> std::path::PathBuf {
+    state_dir.join("url_host")
+}
+
+fn hostname() -> Option<String> {
+    static NAME: OnceLock<Option<String>> = OnceLock::new();
+    NAME.get_or_init(|| {
+        let out = Command::new("hostname").output().ok()?;
+        let name = String::from_utf8(out.stdout).ok()?.trim().to_string();
+        (!name.is_empty()).then_some(name)
+    })
+    .clone()
+}
+
+/// The address of the default network interface. Connecting a UDP socket
+/// only picks a route; nothing is sent.
+fn lan_ip() -> Option<String> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:80").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_unspecified()).then(|| ip.to_string())
+}
+
+/// The names that reach a server listening on `listen`, the default first.
+pub fn choices(listen: &str) -> Vec<String> {
+    let mut hosts: Vec<String> = match listen {
+        "0.0.0.0" | "::" => ["127.0.0.1", "localhost"]
+            .map(String::from)
+            .into_iter()
+            .chain(hostname())
+            .chain(lan_ip())
+            .collect(),
+        "127.0.0.1" | "localhost" => vec![listen.into(), "127.0.0.1".into(), "localhost".into()],
+        _ => vec![listen.into()],
+    };
+    let mut seen = std::collections::HashSet::new();
+    hosts.retain(|h| seen.insert(h.clone()));
+    hosts
+}
+
+/// The saved choice while it still reaches the server, else the default.
+pub fn chosen(listen: &str, state_dir: &Path) -> String {
+    let choices = choices(listen);
+    let saved = std::fs::read_to_string(file(state_dir)).unwrap_or_default();
+    choices
+        .iter()
+        .find(|h| **h == saved.trim())
+        .or(choices.first())
+        .cloned()
+        .unwrap_or_else(|| listen.into())
+}
+
+pub fn choose(host: &str, state_dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(state_dir)
+        .and_then(|()| std::fs::write(file(state_dir), host))
+        .map_err(|e| format!("cannot save the address: {e}"))
+}
+
+/// `http://host:port`, with IPv6 hosts in brackets.
+pub fn base_url(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("http://[{host}]:{port}")
+    } else {
+        format!("http://{host}:{port}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_saved_name_holds_only_while_it_reaches_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(chosen("127.0.0.1", dir.path()), "127.0.0.1");
+        choose("localhost", dir.path()).unwrap();
+        assert_eq!(chosen("127.0.0.1", dir.path()), "localhost");
+        assert_eq!(chosen("0.0.0.0", dir.path()), "localhost");
+        assert_eq!(chosen("192.168.1.5", dir.path()), "192.168.1.5");
+        assert_eq!(base_url("::1", 80), "http://[::1]:80");
+    }
+}

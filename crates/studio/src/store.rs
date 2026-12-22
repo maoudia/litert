@@ -87,6 +87,8 @@ mod tests {
         ChatMsg {
             role,
             content: content.into(),
+            attachments: Vec::new(),
+            usage: None,
         }
     }
 

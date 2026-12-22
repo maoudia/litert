@@ -145,9 +145,11 @@ pub fn stop_with_grace(state_dir: &Path, grace: Duration) -> Result<bool, String
     let _ = platform::terminate(pid);
     #[cfg(unix)]
     if !wait_dead(pid, grace) {
-        return Err(format!(
-            "pid {pid} ignored SIGTERM; force with: kill -9 {pid}"
-        ));
+        // A server holding a loaded engine can ignore SIGTERM.
+        platform::kill(pid);
+        if !wait_dead(pid, grace) {
+            return Err(format!("pid {pid} survived SIGKILL"));
+        }
     }
     #[cfg(not(unix))]
     let _ = grace;
@@ -182,7 +184,7 @@ pub fn status(state_dir: &Path) -> Result<Option<u32>, String> {
 }
 
 pub fn port_open(host: &str, port: u16) -> bool {
-    let Ok(mut addrs) = (host, port).to_socket_addrs() else {
+    let Ok(mut addrs) = (crate::openai::client_host(host), port).to_socket_addrs() else {
         return false;
     };
     addrs.any(|addr| TcpStream::connect(addr).is_ok())
@@ -693,7 +695,7 @@ mod lifecycle_tests {
     }
 
     #[test]
-    fn stop_reports_a_server_that_ignores_sigterm() {
+    fn stop_force_kills_a_server_that_ignores_sigterm() {
         let tmp = tempfile::tempdir().unwrap();
         // The script marks readiness AFTER installing the TERM trap, so the
         // test never races the trap installation (a TERM before it would
@@ -715,15 +717,8 @@ mod lifecycle_tests {
             })
             .position(|ready| ready);
         assert!(ready_at.is_some(), "ignorer script never became ready");
-        // The server outlives the grace period: stop must report the failure
-        // and keep the pid file so the owner can force-kill.
-        let err = stop_with_grace(dir.path(), Duration::from_millis(300)).unwrap_err();
-        assert!(err.contains("ignored SIGTERM"), "{err}");
-        assert!(
-            pid_file(dir.path()).exists(),
-            "pid file must survive for kill -9"
-        );
-        child.kill().unwrap(); // SIGKILL: the script traps TERM.
+        assert!(stop_with_grace(dir.path(), Duration::from_millis(300)).unwrap());
+        assert!(!pid_file(dir.path()).exists());
         let _ = child.wait();
     }
 

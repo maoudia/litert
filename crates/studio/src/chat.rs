@@ -8,9 +8,10 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::time::Instant;
 
 use lmkit_core::domain::model::{resolve_model, with_backend};
-use lmkit_core::openai::{HistoryMsg, chat_stream_with_history};
+use lmkit_core::openai::{Extras, HistoryMsg, chat_stream_with_history};
 use lmkit_core::{config, supervisor};
 
 /// One event of a streamed chat turn. The serde shape is pinned
@@ -19,9 +20,21 @@ use lmkit_core::{config, supervisor};
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ChatEvent {
-    Token { turn: u32, text: String },
-    Done { turn: u32 },
-    Error { turn: u32, message: String },
+    Token {
+        turn: u32,
+        text: String,
+    },
+    Usage {
+        turn: u32,
+        record: crate::stats::Record,
+    },
+    Done {
+        turn: u32,
+    },
+    Error {
+        turn: u32,
+        message: String,
+    },
 }
 
 /// Sink for [`ChatEvent`]s. The bridge emits from a worker thread, so the
@@ -55,6 +68,9 @@ pub struct ResolvedTurn {
     pub model: String,
     pub system: Option<String>,
     pub max_tokens: Option<u32>,
+    /// Where to record the turn's usage; `None` records nothing.
+    pub stats: Option<PathBuf>,
+    pub thinking: Option<bool>,
 }
 
 /// Chat commands with the environment-derived values injected, so tests
@@ -116,9 +132,16 @@ impl ChatCmds {
         Ok(ResolvedTurn {
             host,
             port,
-            model: with_backend(&model, cfg.backend.as_deref()),
+            // A picked spec ("id,npu") already names its backend.
+            model: if model.contains(',') {
+                model
+            } else {
+                with_backend(&model, cfg.backend.as_deref())
+            },
             system: req_system.map(str::to_string).or(cfg.system),
             max_tokens: cfg.max_tokens,
+            stats: Some(crate::stats::file(&self.state_dir)),
+            thinking: None,
         })
     }
 }
@@ -133,6 +156,7 @@ struct TokenWriter {
     tx: mpsc::Sender<ChatEvent>,
     turn: u32,
     cancel: Arc<AtomicBool>,
+    first_token: Option<Instant>,
 }
 
 impl Write for TokenWriter {
@@ -140,6 +164,7 @@ impl Write for TokenWriter {
         if self.cancel.load(Ordering::SeqCst) {
             return Err(io::Error::new(io::ErrorKind::BrokenPipe, "turn cancelled"));
         }
+        self.first_token.get_or_insert_with(Instant::now);
         // The SSE layer calls write() once per complete UTF-8 token string,
         // so the lossy conversion never corrupts here.
         let text = String::from_utf8_lossy(buf);
@@ -208,6 +233,7 @@ impl ChatBridge {
         turn_target: &ResolvedTurn,
         prompt: &str,
         history: &[HistoryMsg],
+        parts: Vec<serde_json::Value>,
     ) -> Result<u32, String> {
         if !supervisor::port_open(&turn_target.host, turn_target.port) {
             return Err(format!(
@@ -235,7 +261,9 @@ impl ChatBridge {
                 tx,
                 turn,
                 cancel: Arc::clone(&cancel),
+                first_token: None,
             };
+            let started = Instant::now();
             // catch_unwind: a panic must become an Error event, not a
             // silent channel close (which the consumer reads as Done).
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -247,6 +275,10 @@ impl ChatBridge {
                     &prompt,
                     target.system.as_deref(),
                     target.max_tokens,
+                    &Extras {
+                        parts,
+                        thinking: target.thinking,
+                    },
                     &mut writer,
                 )
             }));
@@ -260,7 +292,25 @@ impl ChatBridge {
                     // and the UI behind it — is already gone.
                     let _ = producer_tx.send(ChatEvent::Error { turn, message });
                 }
-                Ok(Ok(())) => {}
+                Ok(Ok(Some(usage))) => {
+                    let ms = |until: Instant| until.duration_since(started).as_millis() as u64;
+                    let end = Instant::now();
+                    let record = crate::stats::Record {
+                        at: crate::stats::now(),
+                        model: target.model.clone(),
+                        prompt_tokens: usage.prompt_tokens,
+                        completion_tokens: usage.completion_tokens,
+                        cached_tokens: usage.cached_tokens,
+                        reasoning_tokens: usage.reasoning_tokens,
+                        first_token_ms: ms(writer.first_token.unwrap_or(end)),
+                        total_ms: ms(end),
+                    };
+                    if let Some(file) = &target.stats {
+                        crate::stats::append(file, &record);
+                    }
+                    let _ = producer_tx.send(ChatEvent::Usage { turn, record });
+                }
+                Ok(Ok(None)) => {}
                 // Panic inside the stream call: Error, never a silent Done.
                 Err(_) => {
                     let _ = producer_tx.send(ChatEvent::Error {

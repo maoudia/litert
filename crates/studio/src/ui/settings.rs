@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use gpui::{Context, Entity, Window, div, prelude::*};
 
 use crate::ui::text_input::TextInput;
+use crate::ui::theme::Theme;
+use crate::ui::widgets::{self, Kind};
 use lmkit_core::config::{self, FileConfig};
 
 pub struct SettingsView {
@@ -164,34 +166,35 @@ impl SettingsView {
     }
 }
 
-fn field(label: &str, theme: &super::theme::Theme, input: Entity<TextInput>) -> impl IntoElement {
+fn field(
+    label: &'static str,
+    help: &'static str,
+    theme: &Theme,
+    control: impl IntoElement,
+) -> gpui::Div {
     div()
         .flex()
         .flex_col()
         .gap_1()
-        .mb_2()
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme.muted)
-                .child(label.to_string()),
-        )
-        .child(input)
+        .child(div().text_sm().child(label))
+        .child(control)
+        .child(div().text_xs().text_color(theme.muted).child(help))
 }
 
 impl gpui::Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = super::theme::Theme::new(cx);
+        let theme = Theme::new(cx);
         div()
             .id("settings-view")
             .flex()
             .flex_col()
             .gap_3()
             .p_6()
+            .pt(gpui::px(36.))
             .size_full()
             .overflow_y_scroll()
             .text_color(theme.fg)
-            .child(div().text_xl().child("Settings"))
+            .child(widgets::page_title("Settings"))
             .when(self.load_error.is_some(), |this| {
                 this.child(
                     div()
@@ -236,69 +239,103 @@ impl gpui::Render for SettingsView {
                         .child(self.error.clone().unwrap_or_default()),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(if self.loaded {
-                        let _ = &theme;
+            .map(|this| {
+                if !self.loaded {
+                    return this.child(div().text_color(theme.muted).child("Loading…"));
+                }
+                let backend = self.backend.read(cx).content().trim().to_string();
+                let backends = widgets::segmented(&theme).children(
+                    [
+                        ("", "spark", "Auto"),
+                        ("gpu", "gpu", "GPU"),
+                        ("npu", "npu", "NPU"),
+                        ("cpu", "cpu", "CPU"),
+                    ]
+                    .map(|(value, icon, label)| {
+                        widgets::segment(
+                            label,
+                            icon,
+                            label,
+                            backend == value,
+                            &theme,
+                            cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                                this.backend
+                                    .update(cx, |input, cx| input.set_content(value, cx));
+                                cx.notify();
+                            }),
+                        )
+                    }),
+                );
+                this.child(widgets::section("DEFAULTS", "used by chat and the CLI", &theme))
+                    .child(
+                        widgets::card(&theme)
+                            .child(field(
+                                "Model",
+                                "Id from Models. Empty picks the only installed one.",
+                                &theme,
+                                self.model.clone(),
+                            ))
+                            .child(field(
+                                "Backend",
+                                "Hardware to run on, when a model is not loaded from the app.",
+                                &theme,
+                                div().flex().child(backends),
+                            ))
+                            .child(field(
+                                "Max tokens",
+                                "Longest reply. Empty leaves it to the server.",
+                                &theme,
+                                self.max_tokens.clone(),
+                            ))
+                            .child(field(
+                                "System prompt",
+                                "Sent before every chat that has no preset.",
+                                &theme,
+                                self.system.clone(),
+                            )),
+                    )
+                    .child(widgets::section("SERVER", "applies at the next start", &theme))
+                    .child(
+                        widgets::card(&theme)
+                            .child(field(
+                                "Host",
+                                "127.0.0.1 keeps it private.",
+                                &theme,
+                                self.host.clone(),
+                            ))
+                            .child(field("Port", "Default 9379.", &theme, self.port.clone()))
+                            .child(field(
+                                "Binary path",
+                                "The litert-lm executable. Empty searches for it.",
+                                &theme,
+                                self.binary.clone(),
+                            )),
+                    )
+                    .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .child(field("Host", &theme, self.host.clone()))
-                            .child(field("Port", &theme, self.port.clone()))
-                            .child(field("Model", &theme, self.model.clone()))
-                            .child(field("System prompt", &theme, self.system.clone()))
-                            .child(field("Backend", &theme, self.backend.clone()))
-                            .child(field("Max tokens", &theme, self.max_tokens.clone()))
-                            .child(field("Binary path", &theme, self.binary.clone()))
-                            .child(
+                            .flex_none()
+                            .gap_3()
+                            .items_center()
+                            .child(widgets::button(
+                                "settings-save",
+                                None,
+                                if self.saving { "Saving…" } else { "Save" },
+                                Kind::Primary,
+                                self.saving,
+                                &theme,
+                                cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.save(cx)),
+                            ))
+                            .child(if self.saved_flash {
+                                div().text_sm().text_color(theme.ok).child("Saved.")
+                            } else {
                                 div()
                                     .text_sm()
                                     .text_color(theme.muted)
-                                    .mb_2()
-                                    .child("Empty fields are removed from config.toml."),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .id("settings-save")
-                                            .px_3()
-                                            .py_1()
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .bg(theme.card)
-                                            .cursor_pointer()
-                                            .child(if self.saving { "Saving…" } else { "Save" })
-                                            .on_click(cx.listener(
-                                                |this, _: &gpui::ClickEvent, _w, cx| {
-                                                    this.save(cx)
-                                                },
-                                            )),
-                                    )
-                                    .when(self.saved_flash, |this| {
-                                        this.child(
-                                            div().text_color(theme.ok).child("Saved."),
-                                        )
-                                    }),
-                            )
-                            .into_any_element()
-                    } else {
-                        div()
-                            .text_color(theme.muted)
-                            .child("Loading…")
-                            .into_any_element()
-                    }),
-            )
+                                    .child("Empty fields are removed from config.toml.")
+                            }),
+                    )
+            })
     }
 }
 

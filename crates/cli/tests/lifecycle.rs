@@ -385,7 +385,7 @@ fn stop_refuses_a_pid_that_is_not_litert() {
 
 #[cfg(unix)]
 #[test]
-fn stop_reports_a_process_that_ignores_sigterm() {
+fn stop_force_kills_a_process_that_ignores_sigterm() {
     let dir = tempfile::tempdir().unwrap();
     let port = free_port();
     let pid = supervisor::start(
@@ -399,20 +399,10 @@ fn stop_reports_a_process_that_ignores_sigterm() {
     )
     .unwrap();
 
-    let (mut ctx, _out, err) = common::ctx(dir.path());
+    let (mut ctx, _out, _err) = common::ctx(dir.path());
     let code = run(&mut ctx, &["lmkit", "stop"]);
-    assert_eq!(code, std::process::ExitCode::FAILURE);
-    assert!(
-        out_str(&err).contains("ignored SIGTERM"),
-        "err: {}",
-        out_str(&err)
-    );
-
-    // SIGTERM is ignored; force-kill for cleanup.
-    Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .unwrap();
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert!(!platform::alive(pid));
 }
 
 #[test]
