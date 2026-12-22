@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-const API: &str = "https://huggingface.co/api/models";
+pub const API: &str = "https://huggingface.co/api/models";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Repo {
@@ -189,14 +189,14 @@ fn get(url: &str) -> Result<Value, String> {
         .map_err(|e| format!("unreadable Hugging Face response: {e}"))
 }
 
-pub fn fetch_repos() -> Result<Vec<Repo>, String> {
+pub fn repos_from(api: &str) -> Result<Vec<Repo>, String> {
     let url =
-        format!("{API}?author=litert-community&full=true&limit=1000&sort=downloads&direction=-1");
+        format!("{api}?author=litert-community&full=true&limit=1000&sort=downloads&direction=-1");
     Ok(parse_repos(&get(&url)?))
 }
 
-pub fn fetch_files(repo: &Repo) -> Result<Vec<CatalogFile>, String> {
-    let url = format!("{API}/{}/tree/main", repo.id);
+pub fn files_from(api: &str, repo: &Repo) -> Result<Vec<CatalogFile>, String> {
+    let url = format!("{api}/{}/tree/main", repo.id);
     Ok(parse_files(repo, &get(&url)?))
 }
 
@@ -217,17 +217,101 @@ pub fn fetched_bytes(cli_base: &std::path::Path, repo: &str) -> u64 {
 
 /// `$LITERT_LM_DIR`, else `~/.litert-lm`.
 pub fn cli_base() -> Option<std::path::PathBuf> {
-    std::env::var_os("LITERT_LM_DIR")
-        .map(Into::into)
-        .or_else(|| {
-            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-            Some(std::path::PathBuf::from(home).join(".litert-lm"))
-        })
+    base_from(|name| std::env::var_os(name))
+}
+
+fn base_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    var("LITERT_LM_DIR").map(Into::into).or_else(|| {
+        let home = var("HOME").or_else(|| var("USERPROFILE"))?;
+        Some(std::path::PathBuf::from(home).join(".litert-lm"))
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn core_ai_builds_run_only_on_apple() {
+        assert_eq!(runnable("m_coreai.litertlm"), cfg!(target_os = "macos"));
+    }
+
+    /// Answers one request with `body`.
+    fn serve(status: &'static str, body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    #[test]
+    fn fetching_reads_the_api_and_names_its_failures() {
+        let api = serve(
+            "200 OK",
+            r#"[{"id":"o/r","downloads":3,"siblings":[{"rfilename":"a.litertlm"}]}]"#,
+        );
+        let repos = repos_from(&api).unwrap();
+        assert_eq!((repos[0].id.as_str(), repos[0].downloads), ("o/r", 3));
+        let api = serve("200 OK", r#"[{"path":"a.litertlm","size":5}]"#);
+        assert_eq!(files_from(&api, &repos[0]).unwrap()[0].size, 5);
+        let down = repos_from(&serve("500 Oops", "")).unwrap_err();
+        assert!(down.starts_with("Hugging Face unreachable"), "{down}");
+        let bad = files_from(&serve("200 OK", "<html>"), &repos[0]).unwrap_err();
+        assert!(bad.starts_with("unreadable Hugging Face response"), "{bad}");
+    }
+
+    #[test]
+    fn the_cli_base_prefers_its_variable_then_a_home() {
+        let base = |set: &'static [(&str, &str)]| {
+            base_from(|name| set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.into()))
+        };
+        let home = |h: &str| Some(std::path::Path::new(h).join(".litert-lm"));
+        assert_eq!(
+            base(&[("LITERT_LM_DIR", "/d"), ("HOME", "/h")]),
+            Some("/d".into())
+        );
+        assert_eq!(base(&[("HOME", "/h"), ("USERPROFILE", "/u")]), home("/h"));
+        assert_eq!(base(&[("USERPROFILE", "/u")]), home("/u"));
+        assert_eq!(base(&[]), None);
+    }
+
+    #[test]
+    fn each_vendor_is_read_from_the_file_name() {
+        for (file, vendor) in [
+            ("m_coreai.litertlm", Some(Npu::Apple)),
+            ("m_intel.litertlm", Some(Npu::Intel)),
+            ("m.qualcomm.litertlm", Some(Npu::Qualcomm)),
+            ("m.sm8750.litertlm", Some(Npu::Qualcomm)),
+            ("m_sm8750.litertlm", Some(Npu::Qualcomm)),
+            ("m.mediatek.litertlm", Some(Npu::MediaTek)),
+            ("m_mt6989.litertlm", Some(Npu::MediaTek)),
+            ("m_tensor_g5.litertlm", Some(Npu::Tensor)),
+            ("m.litertlm", None),
+        ] {
+            assert_eq!(npu(file), vendor, "{file}");
+        }
+        assert_eq!(
+            Npu::ALL.map(Npu::label),
+            [
+                "NVIDIA RTX",
+                "Apple",
+                "Intel",
+                "Qualcomm",
+                "MediaTek",
+                "Google Tensor"
+            ]
+        );
+    }
 
     #[test]
     fn a_vendor_filter_shows_only_that_npu() {

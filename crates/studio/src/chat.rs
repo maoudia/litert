@@ -7,11 +7,11 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Instant;
 
 use lmkit_core::domain::model::{resolve_model, with_backend};
-use lmkit_core::openai::{Extras, HistoryMsg, chat_stream_with_history};
+use lmkit_core::openai::{Extras, HistoryMsg, Usage, chat_stream_with_history};
 use lmkit_core::{config, supervisor};
 
 /// One event of a streamed chat turn. The serde shape is pinned
@@ -83,14 +83,6 @@ pub struct ChatCmds {
 }
 
 impl ChatCmds {
-    /// Live instance from the real environment.
-    pub fn live() -> Result<Self, String> {
-        Ok(Self {
-            state_dir: supervisor::state_dir()?,
-            env_model: std::env::var("LITERT_LM_MODEL").ok(),
-        })
-    }
-
     /// host/port from config.toml with DEFAULT_HOST/DEFAULT_PORT
     /// fallbacks — NO model resolution, so the server's model list works
     /// before any model is registered.
@@ -182,6 +174,45 @@ impl Write for TokenWriter {
     }
 }
 
+/// The event that closes a finished stream, if any; `turn` is stamped on by
+/// the caller. `timing` is (first token, total) in milliseconds.
+fn outcome(
+    result: std::thread::Result<Result<Option<Usage>, String>>,
+    cancelled: bool,
+    target: &ResolvedTurn,
+    (first_token_ms, total_ms): (u64, u64),
+) -> Option<ChatEvent> {
+    let error = |message| Some(ChatEvent::Error { turn: 0, message });
+    match result {
+        // User cancel: the writer aborted the stream with BrokenPipe. Close
+        // silently — no Error event.
+        Ok(Err(_)) if cancelled => None,
+        // A real stream error: surface it; Done never follows Error.
+        Ok(Err(message)) => error(message),
+        Ok(Ok(usage)) => usage.map(|usage| ChatEvent::Usage {
+            turn: 0,
+            record: crate::stats::Record {
+                at: crate::stats::now(),
+                model: target.model.clone(),
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                cached_tokens: usage.cached_tokens,
+                reasoning_tokens: usage.reasoning_tokens,
+                first_token_ms,
+                total_ms,
+            },
+        }),
+        // Panic inside the stream call: Error, never a silent Done.
+        Err(_) => error("internal error".into()),
+    }
+}
+
+type Cancels = Mutex<HashMap<u32, Arc<AtomicBool>>>;
+
+fn lock(cancels: &Cancels) -> MutexGuard<'_, HashMap<u32, Arc<AtomicBool>>> {
+    cancels.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Drives chat turns: one [`ChatBridge::spawn_turn`] per user message, with
 /// events flowing producer → channel → consumer → [`Emitter`]. A single
 /// mpsc channel guarantees ordering, and `Done` is only emitted when the
@@ -207,7 +238,7 @@ impl ChatBridge {
     /// The cancel registry, tolerating a poisoned lock: a cancel path must
     /// never panic, even if a producer ever panicked while holding it.
     fn registry(&self) -> MutexGuard<'_, HashMap<u32, Arc<AtomicBool>>> {
-        self.cancels.lock().unwrap_or_else(|e| e.into_inner())
+        lock(&self.cancels)
     }
 
     /// Cancel a running turn: sets its producer's flag so the stream
@@ -282,49 +313,22 @@ impl ChatBridge {
                     &mut writer,
                 )
             }));
-            match result {
-                // User cancel: the writer aborted the stream with
-                // BrokenPipe. Close silently — no Error event.
-                Ok(Err(_)) if cancel.load(Ordering::SeqCst) => {}
-                // A real stream error: surface it; Done never follows Error.
-                Ok(Err(message)) => {
-                    // Best effort: a send failure only means the consumer —
-                    // and the UI behind it — is already gone.
-                    let _ = producer_tx.send(ChatEvent::Error { turn, message });
+            let ms = |until: Instant| until.duration_since(started).as_millis() as u64;
+            let end = Instant::now();
+            let timing = (ms(writer.first_token.unwrap_or(end)), ms(end));
+            if let Some(event) = outcome(result, cancel.load(Ordering::SeqCst), &target, timing) {
+                // Best effort: a send failure only means the consumer — and
+                // the UI behind it — is already gone.
+                if let ChatEvent::Usage { record, .. } = &event
+                    && let Some(file) = &target.stats
+                {
+                    crate::stats::append(file, record);
                 }
-                Ok(Ok(Some(usage))) => {
-                    let ms = |until: Instant| until.duration_since(started).as_millis() as u64;
-                    let end = Instant::now();
-                    let record = crate::stats::Record {
-                        at: crate::stats::now(),
-                        model: target.model.clone(),
-                        prompt_tokens: usage.prompt_tokens,
-                        completion_tokens: usage.completion_tokens,
-                        cached_tokens: usage.cached_tokens,
-                        reasoning_tokens: usage.reasoning_tokens,
-                        first_token_ms: ms(writer.first_token.unwrap_or(end)),
-                        total_ms: ms(end),
-                    };
-                    if let Some(file) = &target.stats {
-                        crate::stats::append(file, &record);
-                    }
-                    let _ = producer_tx.send(ChatEvent::Usage { turn, record });
-                }
-                Ok(Ok(None)) => {}
-                // Panic inside the stream call: Error, never a silent Done.
-                Err(_) => {
-                    let _ = producer_tx.send(ChatEvent::Error {
-                        turn,
-                        message: "internal error".into(),
-                    });
-                }
+                let _ = producer_tx.send(event.stamped(turn));
             }
             // Registry lifecycle: the entry leaves with the producer, so a
             // later cancel of this finished turn finds nothing.
-            registry
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&turn);
+            lock(&registry).remove(&turn);
             // writer + producer_tx drop here => the channel closes.
         });
         // Consumer: re-emits in channel order; Done only when no Error was
@@ -351,9 +355,93 @@ impl Default for ChatBridge {
     }
 }
 
+impl ChatEvent {
+    fn stamped(mut self, id: u32) -> Self {
+        match &mut self {
+            ChatEvent::Token { turn, .. }
+            | ChatEvent::Usage { turn, .. }
+            | ChatEvent::Done { turn }
+            | ChatEvent::Error { turn, .. } => *turn = id,
+        }
+        self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_finished_stream_closes_with_usage_an_error_or_nothing() {
+        let target = ResolvedTurn {
+            host: "h".into(),
+            port: 1,
+            model: "m,npu".into(),
+            system: None,
+            max_tokens: None,
+            thinking: None,
+            stats: None,
+        };
+        let usage = Usage {
+            prompt_tokens: 3,
+            completion_tokens: 4,
+            cached_tokens: 1,
+            reasoning_tokens: 2,
+        };
+        let run = |result, cancelled| outcome(result, cancelled, &target, (5, 9));
+        let event = run(Ok(Ok(Some(usage))), false);
+        assert!(
+            matches!(
+                &event,
+                Some(ChatEvent::Usage { record: r, .. })
+                    if (r.model.as_str(), r.prompt_tokens, r.completion_tokens) == ("m,npu", 3, 4)
+                        && (r.cached_tokens, r.reasoning_tokens) == (1, 2)
+                        && (r.first_token_ms, r.total_ms) == (5, 9)
+            ),
+            "{event:?}"
+        );
+        assert_eq!(run(Ok(Ok(None)), false), None);
+        assert_eq!(run(Ok(Err("x".into())), true), None);
+        let error = |message: &str| {
+            Some(ChatEvent::Error {
+                turn: 0,
+                message: message.into(),
+            })
+        };
+        assert_eq!(run(Ok(Err("x".into())), false), error("x"));
+        assert_eq!(run(Err(Box::new("boom")), false), error("internal error"));
+        assert_eq!(
+            ChatEvent::Done { turn: 0 }.stamped(8),
+            ChatEvent::Done { turn: 8 }
+        );
+    }
+
+    #[test]
+    fn a_token_for_a_closed_channel_is_a_broken_pipe() {
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        let mut writer = TokenWriter {
+            tx,
+            turn: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            first_token: None,
+        };
+        let err = writer.write(b"x").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    #[test]
+    fn flushing_tokens_and_a_default_bridge_work() {
+        let (tx, _rx) = mpsc::channel();
+        let mut writer = TokenWriter {
+            tx,
+            turn: 0,
+            cancel: Arc::default(),
+            first_token: None,
+        };
+        assert!(writer.flush().is_ok());
+        assert!(!ChatBridge::default().cancel_turn(0));
+    }
 
     #[test]
     fn chat_event_wire_shapes_are_pinned() {

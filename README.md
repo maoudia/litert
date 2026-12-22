@@ -290,19 +290,24 @@ CI runs fmt/clippy/test/coverage on macOS, Ubuntu, and Windows; tagging `v*`
 publishes the CLI binaries, the LMKit Studio bundles and a Flatpak bundle to
 GitHub Releases — see [Packaging & releases](#packaging--releases).
 
-Coverage is gated at **100% of functions and 0 uncovered lines** for
-`lmkit-core` + `lmkit-cli` — the region-union metric: a line covered in any
+Coverage is gated at **100% of functions and 0 uncovered lines** for all
+three crates, `lmkit-studio` and its UI included — the region-union metric: a line covered in any
 instantiation counts. Every error path, including the platform
 process-management failures, is exercised:
 
 ```bash
 cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 \
   --fail-uncovered-lines 0 --ignore-filename-regex test_io --show-missing-lines
+cargo llvm-cov -p lmkit-studio --fail-under-functions 100 --fail-uncovered-lines 0 \
+  --ignore-filename-regex 'ui/testing\.rs|crates/(core|cli)/' --show-missing-lines
 ```
 
-`crates/core/src/test_io.rs` — failing IO doubles for tests — is excluded as
-test scaffolding; `lmkit-studio` is out of the coverage gate by spec ruling
-(its tests run in the studio job).
+`crates/core/src/test_io.rs` (failing IO doubles) and
+`crates/studio/src/ui/testing.rs` (the UI test harness) are excluded as test
+scaffolding. The Studio gate runs on macOS. Its views are tested headlessly
+(clicks, keys and file drops against a fake `litert-lm` and a local stand-in
+server), and `tests/launch.rs` opens the real window once. It needs
+`ffmpeg`; no test records from the microphone.
 
 ### Quality tooling, locally
 
@@ -311,7 +316,7 @@ run from a checkout:
 
 ```bash
 node --test "scripts/quality/*.test.mjs"   # report-converter self-tests
-mise run coverage                          # the coverage gate (core+cli)
+mise run coverage                          # both coverage gates
 cargo +nightly fuzz run sse_delta          # nightly fuzz targets, from the
 cargo +nightly fuzz run config_toml        # repo root (cargo-fuzz resolves
                                            # ./fuzz from the cwd)
@@ -335,7 +340,8 @@ fuzz — in the spirit of a RetroBoard-style estate:
 - **Push gate (CI)** — fmt / clippy / test on macOS, Ubuntu and Windows, the
   coverage gate (**100% of functions, 0 uncovered lines** for core+cli), and
   the studio job (clippy + `cargo test -p lmkit-studio`, headless under
-  `xvfb-run` on Linux) on all three OSes.
+  `xvfb-run` on Linux) on all three OSes, with the same coverage gate for the
+  Studio on macOS.
 - **Post-gate reports** — after every CI run on main, the
   [Reports workflow](.github/workflows/reports.yml) re-runs the test suite
   and a mutation analysis against that exact commit and publishes an

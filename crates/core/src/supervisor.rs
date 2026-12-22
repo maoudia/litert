@@ -143,14 +143,11 @@ pub fn stop_with_grace(state_dir: &Path, grace: Duration) -> Result<bool, String
     // A terminate error here is almost always "already gone"; wait_dead below
     // makes the real decision, so the error itself needs no separate branch.
     let _ = platform::terminate(pid);
+    // A server holding a loaded engine can ignore SIGTERM.
     #[cfg(unix)]
-    if !wait_dead(pid, grace) {
-        // A server holding a loaded engine can ignore SIGTERM.
-        platform::kill(pid);
-        if !wait_dead(pid, grace) {
-            return Err(format!("pid {pid} survived SIGKILL"));
-        }
-    }
+    ensure_dead(pid, &mut || wait_dead(pid, grace), &mut || {
+        platform::kill(pid)
+    })?;
     #[cfg(not(unix))]
     let _ = grace;
     let _ = fs::remove_file(pid_file(state_dir));
@@ -188,6 +185,24 @@ pub fn port_open(host: &str, port: u16) -> bool {
         return false;
     };
     addrs.any(|addr| TcpStream::connect(addr).is_ok())
+}
+
+/// Escalate to `kill` if the process has not died, and report a survivor.
+#[cfg(unix)]
+fn ensure_dead(
+    pid: u32,
+    dead: &mut dyn FnMut() -> bool,
+    kill: &mut dyn FnMut(),
+) -> Result<(), String> {
+    if dead() {
+        return Ok(());
+    }
+    kill();
+    if dead() {
+        Ok(())
+    } else {
+        Err(format!("pid {pid} survived SIGKILL"))
+    }
 }
 
 /// Run the server in the foreground, inheriting stdio (no pid file).
@@ -310,6 +325,23 @@ pub fn resolve_binary_detailed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_process_is_killed_only_if_it_outlives_the_first_wait() {
+        let run = |answers: &[bool]| {
+            let mut answers = answers.iter().copied();
+            let mut killed = false;
+            let result = ensure_dead(7, &mut || answers.next().unwrap(), &mut || killed = true);
+            (result, killed)
+        };
+        assert_eq!(run(&[true]), (Ok(()), false));
+        assert_eq!(run(&[false, true]), (Ok(()), true));
+        assert_eq!(
+            run(&[false, false]),
+            (Err("pid 7 survived SIGKILL".into()), true)
+        );
+    }
 
     #[test]
     fn state_dir_prefers_override_then_home_then_profile() {

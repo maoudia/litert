@@ -29,11 +29,9 @@ actions!(
         SelectAll,
         Home,
         End,
-        ShowCharacterPalette,
         Paste,
         Cut,
         Copy,
-        Quit,
     ]
 );
 
@@ -219,15 +217,6 @@ impl TextInput {
         }
     }
 
-    fn show_character_palette(
-        &mut self,
-        _: &ShowCharacterPalette,
-        window: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-        window.show_character_palette();
-    }
-
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             let text = if self.multiline {
@@ -277,10 +266,8 @@ impl TextInput {
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-        if self.content.is_empty() || self.last_layout.is_empty() {
-            return 0;
-        }
-        let Some(bounds) = self.last_bounds.as_ref() else {
+        let painted = !self.content.is_empty() && !self.last_layout.is_empty();
+        let Some(bounds) = self.last_bounds.filter(|_| painted) else {
             return 0;
         };
         if position.y < bounds.top() {
@@ -547,9 +534,8 @@ fn point_for_offset(
     let mut line_y = px(0.);
     for line in lines {
         let line_end_ix = line_start_ix + line.len();
-        if offset < line_start_ix {
-            break;
-        } else if offset > line_end_ix {
+        // Offsets only grow past a line, so `offset >= line_start_ix` here.
+        if offset > line_end_ix {
             line_y += line.size(line_height).height;
             line_start_ix = line_end_ix + 1;
             continue;
@@ -595,41 +581,28 @@ fn selection_rects(
     let mut line_y = px(0.);
     for line in lines {
         let line_end_ix = line_start_ix + line.len();
-        if range.start <= line_end_ix && range.end >= line_start_ix {
-            let wraps = line.wrap_boundaries();
-            let mut seg_start = 0;
-            let mut boundaries = wraps.iter().map(|boundary| {
-                let run = &line.runs()[boundary.run_ix];
-                run.glyphs[boundary.glyph_ix].index
-            });
-            for row in 0..=wraps.len() {
-                let seg_end = boundaries.next().unwrap_or(line.len());
-                let seg_global_start = line_start_ix + seg_start;
-                let seg_global_end = line_start_ix + seg_end;
-                if range.start <= seg_global_end && range.end >= seg_global_start {
-                    let local_start = range
-                        .start
-                        .saturating_sub(line_start_ix)
-                        .clamp(seg_start, seg_end);
-                    let local_end = range
-                        .end
-                        .saturating_sub(line_start_ix)
-                        .clamp(seg_start, seg_end);
-                    if local_end > local_start {
-                        let row_start_x = line.unwrapped_layout.x_for_index(seg_start);
-                        let x1 = line.unwrapped_layout.x_for_index(local_start) - row_start_x;
-                        let x2 = line.unwrapped_layout.x_for_index(local_end) - row_start_x;
-                        if x2 > x1 {
-                            let y = bounds.top() + line_y + line_height * row as f32;
-                            rects.push(Bounds::new(
-                                point(bounds.left() + x1, y),
-                                size(x2 - x1, line_height),
-                            ));
-                        }
-                    }
-                }
-                seg_start = seg_end;
+        let wraps = line.wrap_boundaries();
+        let mut seg_start = 0;
+        let mut boundaries = wraps.iter().map(|boundary| {
+            let run = &line.runs()[boundary.run_ix];
+            run.glyphs[boundary.glyph_ix].index
+        });
+        for row in 0..=wraps.len() {
+            let seg_end = boundaries.next().unwrap_or(line.len());
+            // A selection that misses this row clamps to an empty span.
+            let clamp = |at: usize| at.saturating_sub(line_start_ix).clamp(seg_start, seg_end);
+            let (local_start, local_end) = (clamp(range.start), clamp(range.end));
+            if local_end > local_start {
+                let row_start_x = line.unwrapped_layout.x_for_index(seg_start);
+                let x1 = line.unwrapped_layout.x_for_index(local_start) - row_start_x;
+                let x2 = line.unwrapped_layout.x_for_index(local_end) - row_start_x;
+                let y = bounds.top() + line_y + line_height * row as f32;
+                rects.push(Bounds::new(
+                    point(bounds.left() + x1, y),
+                    size(x2 - x1, line_height),
+                ));
             }
+            seg_start = seg_end;
         }
         line_y += line.size(line_height).height;
         line_start_ix = line_end_ix + 1;
@@ -864,6 +837,10 @@ impl Render for TextInput {
             .flex()
             .key_context("TextInput")
             .track_focus(&self.focus_handle(cx))
+            .debug_selector({
+                let name = self.placeholder.clone();
+                move || format!("input-{name}")
+            })
             .cursor(CursorStyle::IBeam)
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
@@ -874,7 +851,6 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
-            .on_action(cx.listener(Self::show_character_palette))
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
@@ -966,5 +942,317 @@ mod tests {
                 assert_eq!(view.content(), "a");
             })
             .unwrap();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ui_tests {
+    use super::*;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use std::{cell::Cell, rc::Rc};
+
+    fn open(
+        cx: &mut TestAppContext,
+        build: impl FnOnce(&mut Context<TextInput>) -> TextInput + 'static,
+    ) -> (Entity<TextInput>, &mut VisualTestContext) {
+        cx.update(|cx| cx.bind_keys(crate::ui::key_bindings()));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let input = build(cx);
+            window.focus(&input.focus_handle, cx);
+            input
+        });
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn press(cx: &mut VisualTestContext, keys: &str) {
+        cx.simulate_keystrokes(&keys.replace("primary", crate::ui::testing::PRIMARY));
+        cx.run_until_parked();
+    }
+
+    /// Content and selected byte range.
+    fn state(view: &Entity<TextInput>, cx: &mut VisualTestContext) -> (String, Range<usize>) {
+        view.read_with(cx, |v, _| (v.content.to_string(), v.selected_range.clone()))
+    }
+
+    fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|c| c.text())
+    }
+
+    /// Window position of the start of the character at `offset`.
+    fn at(view: &Entity<TextInput>, offset: usize, cx: &mut VisualTestContext) -> Point<Pixels> {
+        view.read_with(cx, |v, _| {
+            let bounds = v.last_bounds.unwrap();
+            let p = point_for_offset(&v.last_layout, offset, v.last_line_height).unwrap();
+            point(
+                bounds.left() + p.x + px(0.5),
+                bounds.top() + p.y + v.last_line_height / 2.,
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn typing_moving_selecting_and_deleting(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| TextInput::new("name", cx));
+        let text = |s: &str| s.to_string();
+        cx.simulate_input("héllo");
+        assert_eq!(state(&view, cx), (text("héllo"), 6..6));
+        press(cx, "left left");
+        assert_eq!(state(&view, cx).1, 4..4);
+        press(cx, "right");
+        assert_eq!(state(&view, cx).1, 5..5);
+        press(cx, "home right");
+        assert_eq!(state(&view, cx).1, 1..1);
+        press(cx, "shift-right");
+        assert_eq!(state(&view, cx).1, 1..3, "é is two bytes");
+        press(cx, "left");
+        assert_eq!(state(&view, cx).1, 1..1, "left collapses to the start");
+        press(cx, "shift-right right");
+        assert_eq!(state(&view, cx).1, 3..3, "right collapses to the end");
+        press(cx, "shift-left shift-left");
+        assert_eq!(state(&view, cx).1, 0..3);
+        press(cx, "shift-right");
+        assert_eq!(state(&view, cx).1, 1..3, "the moving end is the left one");
+        press(cx, "shift-right shift-right");
+        assert_eq!(state(&view, cx).1, 3..4, "and crosses the anchor");
+
+        press(cx, "end backspace");
+        assert_eq!(state(&view, cx), (text("héll"), 5..5));
+        press(cx, "home delete");
+        assert_eq!(state(&view, cx), (text("éll"), 0..0));
+        press(cx, "shift-right backspace");
+        assert_eq!(state(&view, cx), (text("ll"), 0..0));
+        press(cx, "shift-right delete");
+        assert_eq!(state(&view, cx), (text("l"), 0..0));
+        press(cx, "primary-a");
+        cx.simulate_input("éll");
+        press(cx, "home");
+        // At either end there is nothing to remove.
+        press(cx, "backspace end delete");
+        assert_eq!(state(&view, cx).0, "éll");
+
+        press(cx, "primary-a primary-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("éll"));
+        press(cx, "primary-x");
+        assert_eq!(state(&view, cx), (text(""), 0..0));
+        press(cx, "primary-v primary-v");
+        assert_eq!(state(&view, cx).0, "élléll");
+        // Without a selection, copy and cut leave the clipboard alone.
+        cx.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+        press(cx, "primary-c primary-x");
+        assert_eq!(clipboard(cx).as_deref(), Some("keep"));
+        assert_eq!(state(&view, cx).0, "élléll");
+    }
+
+    #[gpui::test]
+    fn enter_submits_and_shift_enter_breaks_only_multiline(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| TextInput::new_multiline("ask", cx));
+        let submitted = Rc::new(Cell::new(0));
+        let count = submitted.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&view, move |_, _: &TextInputEvent, _| {
+                count.set(count.get() + 1)
+            })
+            .detach();
+        });
+        cx.simulate_input("a");
+        press(cx, "shift-enter");
+        cx.simulate_input("b");
+        press(cx, "enter");
+        assert_eq!(state(&view, cx).0, "a\nb");
+        assert_eq!(submitted.get(), 1);
+        cx.write_to_clipboard(ClipboardItem::new_string("x\r\ny".into()));
+        press(cx, "primary-a primary-v");
+        assert_eq!(state(&view, cx).0, "x\ny");
+    }
+
+    #[gpui::test]
+    fn a_single_line_flattens_pasted_newlines(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| TextInput::new("one", cx));
+        press(cx, "shift-enter primary-v");
+        cx.write_to_clipboard(ClipboardItem::new_string("x\ny\rz".into()));
+        press(cx, "primary-v");
+        assert_eq!(state(&view, cx).0, "x y z");
+        view.update(cx, |v, cx| v.set_content("new", cx));
+        assert_eq!(state(&view, cx), ("new".into(), 3..3));
+    }
+
+    #[gpui::test]
+    fn a_masked_input_never_reaches_the_clipboard(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| TextInput::new_masked("token", cx));
+        cx.simulate_input("s€cret");
+        cx.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+        press(cx, "primary-a primary-c primary-x");
+        assert_eq!(clipboard(cx).as_deref(), Some("keep"));
+        assert_eq!(state(&view, cx).0, "s€cret");
+
+        // A click lands on the character under its bullet.
+        press(cx, "end");
+        let target = view.read_with(cx, |v, _| {
+            let bounds = v.last_bounds.unwrap();
+            let p = point_for_offset(&v.last_layout, BULLET.len() * 2, v.last_line_height).unwrap();
+            point(
+                bounds.left() + p.x + px(0.5),
+                bounds.top() + v.last_line_height / 2.,
+            )
+        });
+        cx.simulate_click(target, Modifiers::default());
+        assert_eq!(state(&view, cx).1, 4..4, "after s and €");
+    }
+
+    #[gpui::test]
+    fn the_mouse_places_extends_and_drags(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| TextInput::new_multiline("ask", cx));
+        // Clicking an empty field keeps the caret at the start.
+        let empty = view.read_with(cx, |v, _| v.last_bounds.unwrap().center());
+        cx.simulate_click(empty, Modifiers::default());
+        assert_eq!(state(&view, cx).1, 0..0);
+
+        view.update(cx, |v, cx| v.set_content("abc\ndef", cx));
+        cx.run_until_parked();
+        let (second, fifth) = (at(&view, 1, cx), at(&view, 5, cx));
+        cx.simulate_click(second, Modifiers::default());
+        assert_eq!(state(&view, cx).1, 1..1);
+        cx.simulate_click(fifth, Modifiers::shift());
+        assert_eq!(state(&view, cx).1, 1..5);
+
+        let none = Modifiers::default();
+        cx.simulate_mouse_down(second, MouseButton::Left, none);
+        cx.simulate_mouse_move(fifth, Some(MouseButton::Left), none);
+        cx.simulate_mouse_up(fifth, MouseButton::Left, none);
+        assert_eq!(state(&view, cx).1, 1..5);
+        // Moving without the button changes nothing.
+        cx.simulate_mouse_move(second, None, none);
+        assert_eq!(state(&view, cx).1, 1..5);
+
+        let (top, bottom) = view.read_with(cx, |v, _| {
+            let b = v.last_bounds.unwrap();
+            (
+                point(b.left() + px(1.), b.top() - px(2.)),
+                point(b.left() + px(1.), b.bottom() + px(2.)),
+            )
+        });
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.index_for_mouse_position(top), 0);
+            assert_eq!(v.index_for_mouse_position(bottom), 7);
+        });
+    }
+
+    #[gpui::test]
+    fn the_platform_input_method_edits_in_utf16(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| TextInput::new_multiline("ask", cx));
+        view.update_in(cx, |v, window, cx| {
+            v.set_content("a𝄞b", cx);
+            let mut actual = None;
+            assert_eq!(
+                v.text_for_range(1..3, &mut actual, window, cx).as_deref(),
+                Some("𝄞")
+            );
+            assert_eq!(actual, Some(1..3));
+            assert_eq!(v.text_length_utf16(window, cx), Some(4));
+            v.set_selected_text_range(1..3, window, cx);
+            let selected = v.selected_text_range(false, window, cx).unwrap();
+            assert_eq!((selected.range, selected.reversed), (1..3, false));
+
+            // Composition: marked text, replaced, then confirmed.
+            v.replace_and_mark_text_in_range(None, "に", Some(1..1), window, cx);
+            assert_eq!(v.content(), "aにb");
+            assert_eq!(v.marked_text_range(window, cx), Some(1..2));
+            assert_eq!(v.selected_range, 4..4);
+            v.replace_and_mark_text_in_range(None, "日本", None, window, cx);
+            assert_eq!(v.content(), "a日本b");
+            assert_eq!(v.selected_range, 7..7);
+        });
+        // Marked text is painted underlined.
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| {
+            v.unmark_text(window, cx);
+            assert_eq!(v.marked_text_range(window, cx), None);
+            v.replace_and_mark_text_in_range(Some(0..1), "", None, window, cx);
+            assert_eq!((v.content(), v.marked_range.clone()), ("日本b", None));
+            v.replace_text_in_range(Some(0..2), "ok", window, cx);
+            assert_eq!(v.content(), "okb");
+        });
+    }
+
+    #[gpui::test]
+    fn geometry_follows_wrapped_and_broken_lines(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| TextInput::new_multiline("ask", cx));
+        cx.simulate_resize(size(px(120.), px(600.)));
+        let long = "word ".repeat(12) + "\nsecond";
+        view.update_in(cx, |v, window, cx| {
+            v.set_content(&long, cx);
+            let area = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)));
+            // Not painted yet: the input method gets no geometry.
+            assert_eq!(v.bounds_for_range(0..1, area, window, cx), None);
+            assert!(
+                v.selection_bounds_for_range(0..1, area, window, cx)
+                    .is_empty()
+            );
+            assert_eq!(
+                v.character_index_for_point(point(px(1.), px(1.)), window, cx),
+                None
+            );
+        });
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| {
+            let area = v.last_bounds.unwrap();
+            assert!(v.last_layout.len() == 2 && !v.last_layout[0].wrap_boundaries().is_empty());
+            let first = v.bounds_for_range(0..1, area, window, cx).unwrap();
+            let second_line = v.bounds_for_range(61..62, area, window, cx).unwrap();
+            assert!(second_line.top() > first.top());
+            assert!(
+                v.selection_bounds_for_range(3..3, area, window, cx)
+                    .is_empty()
+            );
+            let rows = v.selection_bounds_for_range(0..67, area, window, cx);
+            assert!(rows.len() > 2, "one rectangle per visual row: {rows:?}");
+            assert!(rows.windows(2).all(|w| w[0].top() < w[1].top()));
+            assert_eq!(
+                v.selection_bounds_for_range(61..63, area, window, cx).len(),
+                1
+            );
+            let inside = point(area.left() + px(1.), area.top() + px(1.));
+            assert_eq!(v.character_index_for_point(inside, window, cx), Some(0));
+            let outside = point(area.left() - px(50.), area.top());
+            assert_eq!(v.character_index_for_point(outside, window, cx), None);
+            // Only the second line selected: the rows above give no rectangle.
+            assert_eq!(
+                v.selection_bounds_for_range(61..67, area, window, cx).len(),
+                1
+            );
+            // Past the last line there is no position, and the index is the end.
+            let lines = &v.last_layout;
+            assert_eq!(point_for_offset(lines, 1000, px(24.)), None);
+            assert_eq!(
+                index_for_point(lines, point(px(0.), px(10_000.)), px(24.)),
+                67
+            );
+        });
+        // Until the next paint the old layout answers nothing about new text.
+        view.update_in(cx, |v, window, cx| {
+            let inside = v.last_bounds.unwrap().center();
+            v.set_content("changed", cx);
+            assert_eq!(v.character_index_for_point(inside, window, cx), None);
+            v.set_content(&long, cx);
+        });
+        let element = TextElement {
+            input: view.clone(),
+        };
+        assert!(element.source_location().is_none() && element.id().is_none());
+        // A selection across rows is painted too.
+        press(cx, "primary-a");
+        assert_eq!(state(&view, cx).1, 0..67);
+    }
+
+    #[gpui::test]
+    fn a_bare_input_leaves_the_frame_to_its_container(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| {
+            let mut input = TextInput::new("bare", cx);
+            input.bare = true;
+            input
+        });
+        assert!(cx.debug_bounds("input-bare").is_some());
+        assert_eq!(view.read_with(cx, |v, _| v.content().to_string()), "");
     }
 }

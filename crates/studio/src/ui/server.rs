@@ -48,16 +48,12 @@ pub struct ServerView {
 }
 
 impl ServerView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self::build(ServerCmds::live(), cx)
-    }
-
     /// Test/embedding constructor over injected commands.
     pub fn with_cmds(cmds: ServerCmds, cx: &mut Context<Self>) -> Self {
         Self::build(Ok(cmds), cx)
     }
 
-    fn build(cmds: Result<ServerCmds, String>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn build(cmds: Result<ServerCmds, String>, cx: &mut Context<Self>) -> Self {
         let log = cx.new(|cx| LogView::new(cmds.clone().ok(), cx));
         let host = cx.new(|cx| TextInput::new("127.0.0.1", cx));
         let port = cx.new(|cx| TextInput::new("9379", cx));
@@ -640,8 +636,9 @@ impl ServerView {
     fn url_hosts(&self, listen: &str, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let Ok(cmds) = &self.cmds else { return div() };
         let chosen = address::chosen(listen, &cmds.state_dir);
+        let state_dir = cmds.state_dir.clone();
         widgets::segmented(theme).children(address::choices(listen).into_iter().map(|host| {
-            let value = host.clone();
+            let (value, state_dir) = (host.clone(), state_dir.clone());
             widgets::segment(
                 format!("url-{host}"),
                 "link",
@@ -649,9 +646,7 @@ impl ServerView {
                 chosen == host,
                 theme,
                 cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
-                    if let Ok(cmds) = &this.cmds {
-                        this.error = address::choose(&value, &cmds.state_dir).err();
-                    }
+                    this.error = address::choose(&value, &state_dir).err();
                     cx.notify();
                 }),
             )
@@ -1075,5 +1070,337 @@ mod tests {
             assert!(!view.busy);
             assert!(view.error.is_some());
         });
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ui_tests {
+    use super::*;
+    use crate::ui::testing::*;
+    use std::time::Duration;
+
+    type Visual = gpui::VisualTestContext;
+
+    fn open<'a>(
+        sandbox: &Sandbox,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<ServerView>, &'a mut Visual) {
+        let cmds = sandbox.env.server_cmds().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| ServerView::with_cmds(cmds, cx));
+        roomy(cx);
+        view.update(cx, |v, cx| v.refresh(cx));
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn idle(view: &Entity<ServerView>, cx: &mut Visual) {
+        settle(cx, |cx| view.read_with(cx, |v, _| !v.busy));
+    }
+
+    fn running(view: &Entity<ServerView>, cx: &mut Visual) -> bool {
+        view.read_with(cx, |v, _| v.running())
+    }
+
+    fn show(view: &Entity<ServerView>, page: Page, cx: &mut Visual) {
+        view.update(cx, |v, cx| {
+            v.page = page;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn clipboard(cx: &mut Visual) -> String {
+        cx.read_from_clipboard().and_then(|c| c.text()).unwrap()
+    }
+
+    #[gpui::test]
+    fn start_restart_and_stop_from_the_header(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        assert!(!running(&view, cx));
+        cx.update(|_, cx| crate::ui::set_active_model(Some("alpha".into()), &sandbox.state(), cx));
+
+        click(cx, "start");
+        settle(cx, |cx| running(&view, cx));
+        idle(&view, cx);
+        show(&view, Page::Server, cx);
+        let first = view.read_with(cx, |v, _| v.status.as_ref().unwrap().pid);
+        click(cx, "restart");
+        settle(cx, |cx| {
+            view.read_with(cx, |v, _| {
+                !v.busy && v.status.as_ref().unwrap().pid != first
+            })
+        });
+        // Saving while it runs restarts it too.
+        click(cx, "save-port");
+        idle(&view, cx);
+        assert!(view.read_with(cx, |v, _| v.error.is_none() && v.notice.is_some()));
+
+        click(cx, "stop");
+        settle(cx, |cx| !running(&view, cx));
+        assert!(view.read_with(cx, |v, _| v.error.is_none()));
+    }
+
+    #[gpui::test]
+    fn failed_starts_and_restarts_are_shown(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        click(cx, "start");
+        settle(cx, |cx| running(&view, cx));
+        idle(&view, cx);
+        std::fs::remove_file(sandbox.dir.path().join("litert-lm")).unwrap();
+        click(cx, "restart");
+        settle(cx, |cx| {
+            view.read_with(cx, |v, _| !v.busy && v.error.is_some())
+        });
+        view.update(cx, |v, cx| {
+            v.error = None;
+            v.status.as_mut().unwrap().running = false;
+            v.toggle(cx);
+            // Nothing else starts while one action runs.
+            v.toggle(cx);
+            v.restart(cx);
+        });
+        settle(cx, |cx| {
+            view.read_with(cx, |v, _| !v.busy && v.error.is_some())
+        });
+    }
+
+    #[gpui::test]
+    fn autostart_runs_once_and_only_when_stopped(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        std::fs::write(sandbox.state().join(AUTOSTART), "").unwrap();
+        let (view, cx) = open(&sandbox, cx);
+        view.update(cx, |v, cx| v.start_if_wanted(cx));
+        settle(cx, |cx| running(&view, cx));
+        idle(&view, cx);
+        view.update(cx, |v, cx| {
+            v.start_if_wanted(cx);
+            assert!(!v.busy, "already running");
+        });
+
+        // Turning it off and on again is saved; a failure is reported.
+        show(&view, Page::Server, cx);
+        click(cx, "On");
+        click(cx, "Off");
+        assert!(!sandbox.state().join(AUTOSTART).exists());
+        view.update(cx, |v, cx| v.set_autostart(false, cx));
+        assert!(view.read_with(cx, |v, _| v.error.as_ref().unwrap().contains("startup")));
+    }
+
+    #[gpui::test]
+    fn endpoints_addresses_and_network_form(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let port = config::load(&config::path(&sandbox.state()))
+            .unwrap()
+            .port
+            .unwrap();
+        let (view, cx) = open(&sandbox, cx);
+        show(&view, Page::Server, cx);
+        for (label, path) in [
+            ("OpenAI base URL", "/v1"),
+            ("Chat completions", "/v1/chat/completions"),
+            ("Responses", "/v1/responses"),
+            ("Embeddings", "/v1/embeddings"),
+            ("Models / health", "/v1/models"),
+        ] {
+            click(cx, label);
+            assert_eq!(clipboard(cx), format!("http://127.0.0.1:{port}{path}"));
+        }
+        click(cx, "url-localhost");
+        click(cx, "OpenAI base URL");
+        assert_eq!(clipboard(cx), format!("http://localhost:{port}/v1"));
+
+        let save = |host: &str, port: &str, cx: &mut Visual| {
+            view.update(cx, |v, cx| {
+                v.host.update(cx, |i, cx| i.set_content(host, cx));
+                v.port.update(cx, |i, cx| i.set_content(port, cx));
+                v.save_network(None, cx);
+            });
+            view.read_with(cx, |v, _| v.error.clone())
+        };
+        for host in ["", "a b", "http://x"] {
+            assert!(
+                save(host, "80", cx).unwrap().starts_with("address"),
+                "{host}"
+            );
+        }
+        for bad in ["0", "65536", "x"] {
+            assert!(save("h", bad, cx).unwrap().starts_with("port"), "{bad}");
+        }
+        assert_eq!(save("h.local", "1", cx), None);
+        click(cx, "This computer");
+        let cfg = config::load(&config::path(&sandbox.state())).unwrap();
+        assert_eq!(
+            (cfg.host.as_deref(), cfg.port),
+            (Some("127.0.0.1"), Some(1))
+        );
+        click(cx, "Local network");
+        cx.run_until_parked();
+        assert!(shown(cx, "url-127.0.0.1"));
+
+        // Neither an unwritable address choice nor config goes unnoticed.
+        let choice = sandbox.state().join("url_host");
+        let _ = std::fs::remove_file(&choice);
+        std::fs::create_dir(&choice).unwrap();
+        click(cx, "url-localhost");
+        assert!(view.read_with(cx, |v, _| v.error.is_some()));
+        std::fs::remove_file(config::path(&sandbox.state())).unwrap();
+        std::fs::create_dir(config::path(&sandbox.state())).unwrap();
+        assert!(save("h", "2", cx).is_some());
+    }
+
+    #[gpui::test]
+    fn a_state_directory_that_cannot_be_made_is_reported(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let sandbox = Sandbox::new();
+        let locked = sandbox.dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let mut cmds = sandbox.env.server_cmds().unwrap();
+        cmds.state_dir = locked.join("state");
+        let view = cx.new(|cx| ServerView::with_cmds(cmds, cx));
+        view.update(cx, |v, cx| {
+            v.port.update(cx, |i, cx| i.set_content("80", cx));
+            v.host.update(cx, |i, cx| i.set_content("h", cx));
+            v.save_network(None, cx);
+            assert!(v.error.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn status_page_shows_statistics_activity_and_the_machine(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let file = stats::file(&sandbox.state());
+        for (at, model) in [
+            (1, "old"),
+            (stats::now() + 5, "alpha"),
+            (stats::now() + 5, "beta"),
+        ] {
+            let record = Record {
+                at,
+                model: model.into(),
+                prompt_tokens: 1500,
+                completion_tokens: 9,
+                first_token_ms: 500,
+                total_ms: 1500,
+                ..Record::default()
+            };
+            stats::append(&file, &record);
+        }
+        std::fs::write(
+            lmkit_core::supervisor::log_file(&sandbox.state()),
+            "127.0.0.1 - - [22/Dec/2026 22:02:40] \"POST /v1/chat/completions HTTP/1.1\" 200 -\n",
+        )
+        .unwrap();
+        let (view, cx) = open(&sandbox, cx);
+        assert_eq!(view.read_with(cx, |v, _| v.records.len()), 3);
+        assert!(view.read_with(cx, |v, _| v.activity.ok == 1));
+        click(cx, "All time");
+        assert!(view.read_with(cx, |v, _| !v.session_only));
+        click(cx, "Session");
+        assert!(view.read_with(cx, |v, _| v.session_only));
+
+        // Every reading present, under and over the memory warning, then none.
+        for used in [Some(5), Some(95), None] {
+            view.update(cx, |v, cx| {
+                v.system = Readings {
+                    server_bytes: used,
+                    uptime: used.map(|_| "01:00".into()),
+                    ram_used: used,
+                    ram_total: Some(100),
+                    gpu_percent: used,
+                    gpu_bytes: used,
+                    cpu_percent: used,
+                    milliwatts: used,
+                };
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+        for running in [true, false] {
+            view.update(cx, |v, cx| {
+                v.status.as_mut().unwrap().running = running;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(shown(cx, "stop"), running);
+        }
+        cx.update(|_, cx| {
+            crate::ui::set_active_model(Some("alpha,gpu".into()), &sandbox.state(), cx)
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| crate::ui::set_active_model(Some("alpha".into()), &sandbox.state(), cx));
+        cx.run_until_parked();
+
+        // Clearing asks twice; changing the range disarms it.
+        click(cx, "stats-clear");
+        click(cx, "All time");
+        assert!(view.read_with(cx, |v, _| !v.confirm_clear));
+        std::fs::remove_file(&file).unwrap();
+        click(cx, "stats-clear");
+        click(cx, "stats-clear");
+        assert!(view.read_with(cx, |v, _| v.records.is_empty() && v.error.is_none()));
+        view.update(cx, |v, cx| {
+            std::fs::create_dir(&file).unwrap();
+            v.confirm_clear = true;
+            v.clear_stats(cx);
+        });
+        assert!(view.read_with(cx, |v, _| v.error.as_ref().unwrap().contains("clear")));
+    }
+
+    #[gpui::test]
+    fn polling_keeps_the_status_current(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let cmds = sandbox.env.server_cmds().unwrap();
+        let view = cx.new(|cx| ServerView::with_cmds(cmds, cx));
+        let tick = |cx: &mut gpui::TestAppContext| {
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+        };
+        view.update(cx, |v, cx| {
+            v.start_polling(cx);
+            v.start_polling(cx);
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.status.is_some()));
+        // A config that stops parsing surfaces on the next tick.
+        std::fs::write(config::path(&sandbox.state()), "[").unwrap();
+        tick(cx);
+        assert!(view.read_with(cx, |v, _| v.error.is_some()));
+        drop(view);
+        tick(cx);
+        tick(cx);
+    }
+
+    #[gpui::test]
+    fn without_commands_every_action_reports_or_does_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ServerView::build(Err("no state dir".into()), cx));
+        roomy(cx);
+        view.update(cx, |v, cx| {
+            v.start_polling(cx);
+            v.refresh(cx);
+            v.toggle(cx);
+            v.restart(cx);
+            v.save_network(None, cx);
+            v.set_autostart(true, cx);
+            v.start_if_wanted(cx);
+            v.confirm_clear = true;
+            v.clear_stats(cx);
+            assert_eq!(v.base_url(), None);
+        });
+        show(&view, Page::Server, cx);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.error.clone()),
+            Some("no state dir".into())
+        );
+    }
+
+    #[test]
+    fn binary_sources_have_labels() {
+        use BinarySource::*;
+        let labels = [Explicit, Env, ConfigFile, Install, Path].map(|s| source_label(&s));
+        assert_eq!(labels, ["explicit", "env", "config", "install", "path"]);
     }
 }

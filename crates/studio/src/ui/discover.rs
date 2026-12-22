@@ -3,6 +3,7 @@
 use gpui::{Context, Entity, FontWeight, Window, div, prelude::*, px};
 
 use crate::catalog::{self, CatalogFile, Npu};
+use crate::ui::Env;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{self, Kind};
@@ -17,6 +18,9 @@ const SIZES: [(&str, Option<u64>); 3] = [
 ];
 
 pub struct DiscoverView {
+    cmds: Result<ModelCmds, String>,
+    api: String,
+    cli_base: Option<std::path::PathBuf>,
     pub files: Vec<CatalogFile>,
     /// Repos whose sizes are read, out of how many.
     scanned: (usize, usize),
@@ -33,10 +37,13 @@ pub struct DiscoverView {
 }
 
 impl DiscoverView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(env: Env, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextInput::new("Search models…", cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
         Self {
+            cmds: env.model_cmds(),
+            api: env.catalog_api,
+            cli_base: env.cli_base,
             files: Vec::new(),
             scanned: (0, 0),
             scanning: false,
@@ -59,9 +66,11 @@ impl DiscoverView {
         self.scanning = true;
         self.error = None;
         cx.notify();
+        let api = self.api.clone();
         cx.spawn(async move |this, cx| {
+            let base = api.clone();
             let repos = cx
-                .background_spawn(async move { catalog::fetch_repos() })
+                .background_spawn(async move { catalog::repos_from(&base) })
                 .await;
             let repos = match repos {
                 Ok(repos) => repos,
@@ -77,8 +86,9 @@ impl DiscoverView {
             let total = repos.len();
             for (done, repo) in repos.into_iter().enumerate() {
                 // One unreadable repo only hides its own rows.
+                let base = api.clone();
                 let files = cx
-                    .background_spawn(async move { catalog::fetch_files(&repo) })
+                    .background_spawn(async move { catalog::files_from(&base, &repo) })
                     .await
                     .unwrap_or_default();
                 let alive = this.update(cx, |view, cx| {
@@ -102,7 +112,7 @@ impl DiscoverView {
         if self.downloading.is_some() {
             return;
         }
-        let cmds = match ModelCmds::live() {
+        let cmds = match self.cmds.clone() {
             Ok(cmds) => cmds,
             Err(e) => {
                 self.error = Some(e);
@@ -141,7 +151,7 @@ impl DiscoverView {
 
     /// Poll the download's size on disk until it ends.
     fn watch_progress(&mut self, repo: String, cx: &mut Context<Self>) {
-        let Some(base) = catalog::cli_base() else {
+        let Some(base) = self.cli_base.clone() else {
             return;
         };
         // Files a previous download of this repo left behind don't count.
@@ -361,5 +371,201 @@ impl gpui::Render for DiscoverView {
             )
             .child(widgets::section("LITERT COMMUNITY", count, &theme))
             .children(rows)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ui_tests {
+    use super::*;
+    use crate::ui::testing::*;
+    use std::time::Duration;
+
+    /// One small chat model, one vendor build and one repo that cannot be read.
+    fn catalog_answers(request: &str) -> (u16, String) {
+        if request.contains("/tree/main") {
+            if request.contains("o/broken") {
+                return (500, String::new());
+            }
+            return (
+                200,
+                r#"[{"path":"tiny.litertlm","size":5000000},
+                    {"path":"big_qualcomm_sm8750.litertlm","size":2000000000}]"#
+                    .into(),
+            );
+        }
+        let repo = |id: &str| {
+            format!(r#"{{"id":"{id}","downloads":3,"siblings":[{{"rfilename":"a.litertlm"}}]}}"#)
+        };
+        (200, format!("[{},{}]", repo("o/chat"), repo("o/broken")))
+    }
+
+    fn open<'a>(
+        sandbox: &Sandbox,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<DiscoverView>, &'a mut gpui::VisualTestContext) {
+        let env = sandbox.env.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| DiscoverView::new(env, cx));
+        roomy(cx);
+        (view, cx)
+    }
+
+    fn scanned<'a>(
+        sandbox: &Sandbox,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<DiscoverView>, &'a mut gpui::VisualTestContext) {
+        sandbox.serve(catalog_answers);
+        let (view, cx) = open(sandbox, cx);
+        view.update(cx, |v, cx| {
+            v.scan(cx);
+            v.scan(cx);
+        });
+        settle(cx, |cx| view.read_with(cx, |v, _| !v.scanning));
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn scan_once_then_filter_by_size_kind_and_vendor(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = scanned(&sandbox, cx);
+        assert_eq!(
+            view.read_with(cx, |v, _| (v.files.len(), v.scanned)),
+            (2, (2, 2))
+        );
+        view.update(cx, |v, cx| v.scan(cx));
+        assert_eq!(
+            sandbox.requests().len(),
+            3,
+            "a finished scan is not repeated"
+        );
+
+        assert!(shown(cx, "get-0") && !shown(cx, "get-1"));
+        for (segment, size) in [("≤ 4 GB", 1), ("Any size", 2), ("Lite ≤ 1 GB", 0)] {
+            click(cx, segment);
+            assert_eq!(view.read_with(cx, |v, _| v.size), size);
+        }
+        click(cx, "All kinds");
+        assert!(view.read_with(cx, |v, _| !v.chat_only));
+        click(cx, "Chat");
+        assert!(view.read_with(cx, |v, _| v.chat_only));
+        for vendor in Npu::ALL {
+            click(cx, vendor.label());
+            assert_eq!(
+                view.read_with(cx, |v, _| (v.vendor, v.size)),
+                (Some(vendor), 2)
+            );
+        }
+        click(cx, Npu::Qualcomm.label());
+        // Shown, but it cannot be fetched for this computer.
+        click(cx, "get-0");
+        assert!(view.read_with(cx, |v, _| v.downloading.is_none()));
+        click(cx, "Runs here");
+        assert_eq!(view.read_with(cx, |v, _| (v.vendor, v.size)), (None, 2));
+        view.update(cx, |v, cx| {
+            v.search.update(cx, |i, cx| i.set_content("nothing", cx));
+        });
+        cx.run_until_parked();
+        assert!(!shown(cx, "get-0"));
+    }
+
+    #[gpui::test]
+    fn get_imports_from_the_repo_and_reports(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = scanned(&sandbox, cx);
+        click(cx, "get-0");
+        settle(cx, |cx| view.read_with(cx, |v, _| v.downloading.is_none()));
+        assert!(
+            sandbox
+                .argv()
+                .contains("import tiny.litertlm tiny --from-huggingface-repo o/chat")
+        );
+        assert_eq!(
+            view.read_with(cx, |v, _| v.notice.clone()),
+            Some("Added tiny. Load it in Models.".into())
+        );
+
+        sandbox.fail_cli(true);
+        click(cx, "get-0");
+        settle(cx, |cx| view.read_with(cx, |v, _| v.error.is_some()));
+        assert!(view.read_with(cx, |v, _| v.notice.is_none() && v.downloading.is_none()));
+    }
+
+    #[gpui::test]
+    fn progress_counts_only_the_new_bytes(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = scanned(&sandbox, cx);
+        let partial = sandbox.env.cli_base.clone().unwrap().join("downloading");
+        std::fs::create_dir_all(&partial).unwrap();
+        std::fs::write(partial.join("old"), [0; 100]).unwrap();
+        let tick = |cx: &mut gpui::VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(500));
+            cx.run_until_parked();
+        };
+        view.update(cx, |v, cx| {
+            v.downloading = Some("o/chat/tiny.litertlm".into());
+            v.watch_progress("o/chat".into(), cx);
+            // A second download waits for the first.
+            v.download(v.files[0].clone(), cx);
+        });
+        cx.run_until_parked();
+        std::fs::write(partial.join("new"), [0; 40]).unwrap();
+        tick(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.fetched), 40);
+        // Past the last byte the row says it is installing.
+        view.update(cx, |v, cx| {
+            v.fetched = u64::MAX / 200;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            v.downloading = None;
+            cx.notify();
+        });
+        tick(cx);
+        std::fs::write(partial.join("new"), [0; 90]).unwrap();
+        tick(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.fetched), 40, "polling stopped");
+    }
+
+    #[gpui::test]
+    fn closing_the_page_ends_a_scan(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        sandbox.serve(catalog_answers);
+        let env = sandbox.env.clone();
+        let view = cx.new(|cx| DiscoverView::new(env, cx));
+        cx.executor().allow_parking();
+        view.update(cx, |v, cx| v.scan(cx));
+        drop(view);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn an_unreachable_catalog_and_a_missing_state_dir_show(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        sandbox.serve(|_| (500, String::new()));
+        let (view, cx) = open(&sandbox, cx);
+        view.update(cx, |v, cx| v.scan(cx));
+        settle(cx, |cx| view.read_with(cx, |v, _| !v.scanning));
+        assert!(view.read_with(cx, |v, _| {
+            v.error.as_ref().unwrap().contains("Hugging Face")
+        }));
+
+        view.update(cx, |v, cx| {
+            v.cmds = Err("no state dir".into());
+            v.cli_base = None;
+            v.download(
+                CatalogFile {
+                    repo: "o/r".into(),
+                    file: "a.litertlm".into(),
+                    size: 1,
+                    downloads: 0,
+                },
+                cx,
+            );
+            v.watch_progress("o/r".into(), cx);
+        });
+        assert_eq!(
+            view.read_with(cx, |v, _| v.error.clone()),
+            Some("no state dir".into())
+        );
     }
 }

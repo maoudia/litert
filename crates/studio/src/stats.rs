@@ -95,9 +95,8 @@ pub fn file(state_dir: &Path) -> PathBuf {
 
 /// Best effort: losing a statistic must never fail a chat.
 pub fn append(file: &Path, record: &Record) {
-    let Ok(line) = serde_json::to_string(record) else {
-        return;
-    };
+    // A `Value` prints without failing, unlike serializing to a `String`.
+    let line = serde_json::json!(record);
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -209,6 +208,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lines_that_are_not_requests_are_not_counted() {
+        let log = "no bracket\n[no request\n[nospace] \"POST /v1/x HTTP/1.1\" 200 -\n\
+                   [22/Dec/2026 xx:00:00] \"POST /v1/x HTTP/1.1\" 200 -\n\
+                   [22/Dec/2026 25:00:00] \"POST /v1/x HTTP/1.1\" 200 -\n";
+        let activity = activity(log, 7);
+        assert_eq!((activity.ok, activity.failed), (1, 0));
+        assert_eq!(activity.days[0].hours, [0; 24]);
+    }
+
+    #[test]
+    fn a_summary_omits_what_was_not_measured() {
+        let record = Record {
+            completion_tokens: 1,
+            first_token_ms: 1_000,
+            total_ms: 1_000,
+            ..Default::default()
+        };
+        assert_eq!(record.summary(), "first token 1.0 s · 1 tokens");
+        assert!(now() > 1_700_000_000);
+    }
+
+    #[test]
     fn generation_speed_excludes_the_wait_for_the_first_token() {
         let dir = tempfile::tempdir().unwrap();
         let path = file(dir.path());
@@ -234,11 +255,12 @@ mod tests {
         let log = "1.1.1.1 - - [30/Nov/2026 23:00:00] \"POST /v1/responses HTTP/1.1\" 200 -\n\
                    1.1.1.1 - - [01/Dec/2026 09:10:00] \"POST /v1/chat/completions HTTP/1.1\" 500 -\n\
                    1.1.1.1 - - [01/Dec/2026 09:20:00] \"GET /v1/models HTTP/1.1\" 200 -\n\
+                   1.1.1.1 - - [01/Dec/2026 09:30:00] \"POST /v1/responses HTTP/1.1\" 200 -\n\
                    noise";
         let a = activity(log, 7);
-        assert_eq!((a.ok, a.failed), (1, 1));
+        assert_eq!((a.ok, a.failed), (2, 1));
         assert_eq!(a.days[0].label, "30/Nov");
-        assert_eq!(a.days[1].hours[9], 1);
+        assert_eq!((a.days.len(), a.days[1].hours[9]), (2, 2));
         assert_eq!(activity(log, 1).days.len(), 1);
     }
 
@@ -258,6 +280,13 @@ mod tests {
         assert!(r.summary().starts_with("decode"));
         r.model = "m,npu".into();
         assert!(r.summary().starts_with("NPU · "));
+    }
+
+    #[test]
+    fn a_statistic_that_cannot_be_written_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        append(dir.path(), &Record::default());
+        assert!(load(dir.path()).is_empty());
     }
 
     #[test]

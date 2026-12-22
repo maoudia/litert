@@ -63,7 +63,8 @@ pub fn save(dir: &Path, session: &Session) -> Result<(), String> {
         .map_err(|e| format!("cannot create {}: {e}", sessions.display()))?;
     let target = file_for(dir, &session.id);
     let tmp = sessions.join(format!(".{}.tmp", session.id));
-    let text = serde_json::to_string_pretty(session).map_err(|e| e.to_string())?;
+    // Printing a `Value` cannot fail, unlike serializing to a `String`.
+    let text = format!("{:#}", serde_json::json!(session));
     std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, &target).map_err(|e| format!("cannot rename {}: {e}", target.display()))
 }
@@ -81,6 +82,38 @@ pub fn delete(dir: &Path, id: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sessions_load_oldest_first_and_a_blocked_write_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        for id in ["b", "a"] {
+            save(dir.path(), &Session::from_msgs(id.to_string(), Vec::new())).unwrap();
+        }
+        let ids: Vec<String> = load_all(dir.path()).into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["a", "b"]);
+        // A folder where the temporary file goes.
+        std::fs::create_dir(sessions_dir(dir.path()).join(".c.tmp")).unwrap();
+        let err = save(dir.path(), &Session::from_msgs("c".to_string(), Vec::new())).unwrap_err();
+        assert!(err.starts_with("cannot write"), "{err}");
+    }
+
+    #[test]
+    fn failures_to_write_or_delete_name_the_path() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let session = Session {
+            id: "a".into(),
+            title: "t".into(),
+            msgs: Vec::new(),
+        };
+        let err = save(file.path(), &session).unwrap_err();
+        assert!(err.starts_with("cannot create "), "{err}");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(file_for(dir.path(), "a")).unwrap();
+        let err = save(dir.path(), &session).unwrap_err();
+        assert!(err.starts_with("cannot rename "), "{err}");
+        let err = delete(dir.path(), "a").unwrap_err();
+        assert!(err.starts_with("cannot delete "), "{err}");
+    }
     use crate::chat_state::Role;
 
     fn msg(role: Role, content: &str) -> ChatMsg {

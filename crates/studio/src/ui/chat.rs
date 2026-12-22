@@ -56,6 +56,8 @@ pub struct ChatView {
     pub pending: Vec<Attachment>,
     thinking: bool,
     recording: Option<Recording>,
+    /// Starts a recording; swapped in tests, which never open the microphone.
+    recorder: fn(&std::path::Path, &str) -> Result<Recording, String>,
     consumer_started: bool,
     scroll: ScrollHandle,
     /// Library and loading state for the model picker.
@@ -88,10 +90,6 @@ fn now_id() -> String {
 }
 
 impl ChatView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self::with_cmds(ChatCmds::live(), cx)
-    }
-
     pub fn with_cmds(cmds: Result<ChatCmds, String>, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = async_channel::unbounded();
         let state_dir = state_dir_of(&cmds);
@@ -109,11 +107,8 @@ impl ChatView {
             input
         });
         cx.observe(&input, |_, _, cx| cx.notify()).detach();
-        let submit = cx.subscribe(&input, |this, _input, event: &TextInputEvent, cx| {
-            if *event == TextInputEvent::Submit {
-                this.send(cx);
-            }
-        });
+        // Submit is the only event an input has.
+        let submit = cx.subscribe(&input, |this, _, _: &TextInputEvent, cx| this.send(cx));
         Self {
             cmds,
             bridge: Arc::new(ChatBridge::new()),
@@ -132,6 +127,7 @@ impl ChatView {
             pending: Vec::new(),
             thinking: false,
             recording: None,
+            recorder: record::start,
             consumer_started: false,
             scroll: ScrollHandle::new(),
             library: None,
@@ -294,7 +290,7 @@ impl ChatView {
         let Some(recording) = self.recording.take() else {
             let started = state_dir_of(&self.cmds)
                 .ok_or_else(|| "no state directory".to_string())
-                .and_then(|dir| record::start(&dir.join("recordings"), &now_id()));
+                .and_then(|dir| (self.recorder)(&dir.join("recordings"), &now_id()));
             match started {
                 Ok(recording) => self.recording = Some(recording),
                 Err(e) => self.state.error = Some(e),
@@ -504,6 +500,10 @@ impl ChatView {
                     .child(
                         div()
                             .id(format!("session-{id}"))
+                            .debug_selector({
+                                let id = id.clone();
+                                move || format!("session-{id}")
+                            })
                             .flex_1()
                             .min_w_0()
                             .px_2()
@@ -519,6 +519,10 @@ impl ChatView {
                     .child(
                         div()
                             .id(format!("session-del-{del_id}"))
+                            .debug_selector({
+                                let id = del_id.clone();
+                                move || format!("session-del-{id}")
+                            })
                             .px_2()
                             .cursor_pointer()
                             .text_color(theme.muted)
@@ -553,10 +557,11 @@ fn styled(inline: &Inline, theme: &Theme) -> StyledText {
     StyledText::new(inline.text.clone()).with_highlights(highlights)
 }
 
-fn copy_link(id: impl Into<gpui::ElementId>, text: String, theme: &Theme) -> impl IntoElement {
+fn copy_link(id: (&'static str, usize), text: String, theme: &Theme) -> impl IntoElement {
     let hover = theme.accent;
     div()
         .id(id)
+        .debug_selector(move || format!("{}-{}", id.0, id.1))
         .text_xs()
         .text_color(theme.muted)
         .cursor_pointer()
@@ -803,6 +808,10 @@ impl ChatView {
         menu_panel(theme).children(choices.map(|(choice, name)| {
             div()
                 .id(format!("preset-{name}"))
+                .debug_selector({
+                    let name = name.clone();
+                    move || format!("preset-{name}")
+                })
                 .px_2()
                 .py_1()
                 .rounded_lg()
@@ -833,6 +842,7 @@ impl ChatView {
                 .flex_wrap()
                 .gap_2()
                 .children(self.pending.iter().enumerate().map(|(i, a)| {
+                    let gone = a.clone();
                     widgets::button(
                         format!("unattach-{i}"),
                         Some(attachment_icon(a.kind)),
@@ -841,9 +851,7 @@ impl ChatView {
                         false,
                         theme,
                         cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
-                            if i < this.pending.len() {
-                                this.pending.remove(i);
-                            }
+                            this.pending.retain(|a| *a != gone);
                             cx.notify();
                         }),
                     )
@@ -1217,7 +1225,7 @@ mod tests {
 
     #[gpui::test]
     async fn a_failed_regenerate_keeps_the_old_answer(cx: &mut gpui::TestAppContext) {
-        let view = cx.new(ChatView::new);
+        let view = cx.new(|cx| ChatView::with_cmds(Err("unset".into()), cx));
         let dir = tempfile::tempdir().unwrap();
         // Nothing listens on port 1, so the turn cannot start.
         std::fs::write(dir.path().join("config.toml"), "port = 1\nmodel = \"m\"\n").unwrap();
@@ -1364,5 +1372,573 @@ mod tests {
         });
         let exported = std::fs::read_to_string(dir.path().join("hi.md")).unwrap();
         assert!(exported.contains("**You:**"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ui_tests {
+    use super::*;
+    use crate::ui::testing::*;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    type View = Entity<ChatView>;
+
+    /// Stands in for `ffmpeg`: a "clip" appears, and stopping succeeds unless
+    /// `mic-fail` exists.
+    fn fake_mic(dir: &std::path::Path, name: &str) -> Result<Recording, String> {
+        let state = dir.parent().unwrap();
+        record::capture(state.join("fake-mic").to_str().unwrap(), &[], dir, name)
+    }
+
+    fn open<'a>(
+        sandbox: &Sandbox,
+        cx: &'a mut TestAppContext,
+    ) -> (View, &'a mut VisualTestContext) {
+        let script = sandbox.state().join("fake-mic");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nfor last; do :; done\nhead -c 100 /dev/zero > \"$last\"\n\
+                 cat > /dev/null\ntest ! -f \"{}/mic-fail\"\n",
+                sandbox.state().display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        cx.update(|cx| cx.bind_keys(crate::ui::key_bindings()));
+        let cmds = sandbox.env.chat_cmds();
+        let downloads = sandbox.dir.path().to_path_buf();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = ChatView::with_cmds(cmds, cx);
+            view.downloads_dir = Some(downloads);
+            view.recorder = fake_mic;
+            view.start_consumer(cx);
+            view.start_consumer(cx);
+            view
+        });
+        roomy(cx);
+        (view, cx)
+    }
+
+    fn with_library(
+        sandbox: &Sandbox,
+        view: &View,
+        cx: &mut VisualTestContext,
+    ) -> Entity<ModelsView> {
+        let cmds = sandbox.env.model_cmds();
+        let library = cx.new(|cx| ModelsView::from_cmds(cmds, cx));
+        view.update(cx, |v, cx| v.attach_library(library.clone(), cx));
+        cx.run_until_parked();
+        library
+    }
+
+    fn answered(view: &View, cx: &mut VisualTestContext) {
+        settle(cx, |cx| {
+            view.read_with(cx, |v, _| !v.sending && !v.state.busy)
+        });
+    }
+
+    fn type_in(view: &View, text: &str, cx: &mut VisualTestContext) {
+        view.update(cx, |v, cx| {
+            v.input.update(cx, |i, cx| i.set_content(text, cx));
+        });
+        cx.run_until_parked();
+    }
+
+    fn msg(role: Role, content: &str) -> ChatMsg {
+        ChatMsg {
+            role,
+            content: content.into(),
+            attachments: Vec::new(),
+            usage: None,
+        }
+    }
+
+    fn set_msgs(view: &View, msgs: Vec<ChatMsg>, cx: &mut VisualTestContext) {
+        view.update(cx, |v, cx| {
+            v.state.msgs = msgs;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn clipboard(cx: &mut VisualTestContext) -> String {
+        cx.read_from_clipboard().and_then(|c| c.text()).unwrap()
+    }
+
+    fn draft(view: &View, cx: &mut VisualTestContext) -> String {
+        view.read_with(cx, |v, cx| v.input.read(cx).content().to_string())
+    }
+
+    #[gpui::test]
+    fn send_copy_regenerate_and_keep_the_session(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        // Nothing to send or export yet.
+        click(cx, "chat-send");
+        click(cx, "chat-export");
+        view.update(cx, |v, cx| {
+            v.send(cx);
+            v.regenerate(cx);
+            v.cancel(cx);
+        });
+        assert!(view.read_with(cx, |v, _| v.state.msgs.is_empty() && !v.sending));
+
+        click(cx, STARTERS[1]);
+        assert_eq!(draft(&view, cx), STARTERS[1]);
+        click(cx, "chat-send");
+        answered(&view, cx);
+        assert_eq!(draft(&view, cx), "");
+        let reply = view.read_with(cx, |v, _| v.state.msgs[1].clone());
+        assert_eq!(reply.content, "Hello **there**");
+        assert_eq!(reply.usage.map(|u| u.completion_tokens), Some(2));
+
+        click(cx, "chat-copy-1");
+        assert_eq!(clipboard(cx), "Hello **there**");
+
+        click(cx, "chat-regenerate");
+        answered(&view, cx);
+        assert_eq!(view.read_with(cx, |v, _| v.state.msgs.len()), 2);
+
+        // Each finished chat is its own session, oldest first.
+        click(cx, "chat-new");
+        type_in(&view, "second", cx);
+        click(cx, "chat-send");
+        answered(&view, cx);
+        let ids: Vec<String> =
+            view.read_with(cx, |v, _| v.sessions.iter().map(|s| s.id.clone()).collect());
+        assert!(ids.len() == 2 && ids[0] < ids[1], "{ids:?}");
+        view.update(cx, |v, cx| {
+            v.delete_session(&ids[1], cx);
+            v.open_session(&ids[0], cx);
+        });
+        cx.run_until_parked();
+
+        // The finished chat was saved and can be reopened and deleted.
+        let id = view
+            .read_with(cx, |v, _| v.current_session.clone())
+            .unwrap();
+        click(cx, "chat-new");
+        assert!(view.read_with(cx, |v, _| v.state.msgs.is_empty()));
+        click(cx, format!("session-{id}"));
+        assert_eq!(view.read_with(cx, |v, _| v.state.msgs.len()), 2);
+        view.update(cx, |v, cx| {
+            v.open_session("no-such", cx);
+            v.delete_session("no-such", cx);
+        });
+        assert_eq!(view.read_with(cx, |v, _| v.state.msgs.len()), 2);
+        click(cx, format!("session-del-{id}"));
+        assert!(view.read_with(cx, |v, _| v.sessions.is_empty() && v.state.msgs.is_empty()));
+        assert!(!shown(cx, format!("session-{id}")));
+    }
+
+    #[gpui::test]
+    fn enter_sends_and_a_running_reply_can_be_stopped(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        sandbox.serve(|request| {
+            if compact(request).contains("\"stream\":true") {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            (
+                200,
+                "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\ndata: [DONE]\n\n"
+                    .into(),
+            )
+        });
+        let (view, cx) = open(&sandbox, cx);
+        view.update_in(cx, |v, window, cx| v.focus_input(window, cx));
+        cx.run_until_parked();
+        cx.simulate_input("hi");
+        cx.simulate_keystrokes("enter");
+        settle(cx, |cx| view.read_with(cx, |v, _| v.state.busy));
+        assert!(shown(cx, "chat-stop"));
+        // The mic waits for the reply to end.
+        click(cx, "chat-mic");
+        assert!(view.read_with(cx, |v, _| v.recording.is_none()));
+        click(cx, "chat-stop");
+        view.update(cx, |v, cx| v.cancel(cx));
+        answered(&view, cx);
+        assert!(view.read_with(cx, |v, _| !v.stopping && v.state.error.is_none()));
+        // Stopped before the first word: only the question stays.
+        assert_eq!(view.read_with(cx, |v, _| v.state.msgs.len()), 1);
+
+        // A turn the bridge no longer knows leaves Stop usable.
+        view.update(cx, |v, cx| {
+            v.state.turn = Some(99);
+            v.state.busy = true;
+            v.cancel(cx);
+            assert!(!v.stopping);
+            // Events of another turn are ignored.
+            v.on_event(ChatEvent::Done { turn: 1 }, cx);
+            assert!(v.state.busy);
+            v.on_event(
+                ChatEvent::Error {
+                    turn: 99,
+                    message: "broke".into(),
+                },
+                cx,
+            );
+            assert!(!v.state.busy && v.state.error.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn attach_from_the_picker_and_by_dropping(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let file = |name: &str| {
+            let path = sandbox.dir.path().join(name);
+            std::fs::write(&path, include_bytes!("../../icons/128x128@2x.png")).unwrap();
+            path
+        };
+        let (image, clip, note) = (file("a.png"), file("b.wav"), file("c.txt"));
+
+        click(cx, "chat-attach");
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.pending.is_empty()));
+        click(cx, "chat-attach");
+        let picked = vec![image.clone(), sandbox.dir.path().to_path_buf()];
+        cx.simulate_path_prompt_response(move |_| Some(picked));
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.pending.len()), 1, "not folders");
+
+        let position = gpui::point(px(800.), px(300.));
+        cx.simulate_event(gpui::FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths(vec![clip.clone(), note.clone()].into()),
+        });
+        cx.simulate_event(gpui::FileDropEvent::Submit { position });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.pending.len()), 3);
+
+        click(cx, "unattach-2");
+        assert_eq!(view.read_with(cx, |v, _| v.pending.len()), 2);
+
+        // Sent without words: the clip decides the question, and both the
+        // picture and the clip stay visible in the transcript.
+        click(cx, "chat-send");
+        answered(&view, cx);
+        let sent = view.read_with(cx, |v, _| v.state.msgs[0].clone());
+        assert_eq!(sent.content, "Answer what is said in the audio.");
+        assert_eq!(sent.attachments.len(), 2);
+
+        view.update(cx, |v, cx| {
+            v.attach(vec![image.clone()], cx);
+            v.send(cx);
+        });
+        answered(&view, cx);
+        assert_eq!(
+            view.read_with(cx, |v, _| v.state.msgs[2].content.clone()),
+            "Describe the attached files."
+        );
+    }
+
+    #[gpui::test]
+    fn replies_render_markdown_and_their_code_copies(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let markdown = "# Title\n\n- **bold** and `code`\n\ntext\n\n```rust\nfn a() {}\n```\n\n```\nplain\n```";
+        set_msgs(
+            &view,
+            vec![msg(Role::User, "q"), msg(Role::Assistant, markdown)],
+            cx,
+        );
+        let blocks = markdown::parse(markdown);
+        let code: Vec<usize> = blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| matches!(b, Block::Code { .. }))
+            .map(|(i, _)| i)
+            .collect();
+        click(cx, format!("code-copy-{}", 1000 + code[0]));
+        assert_eq!(clipboard(cx), "fn a() {}");
+        click(cx, format!("code-copy-{}", 1000 + code[1]));
+        assert_eq!(clipboard(cx), "plain");
+
+        // An empty reply says whether it is still coming.
+        let mut silent = msg(Role::Assistant, "");
+        set_msgs(&view, vec![silent.clone()], cx);
+        silent.usage = Some(Default::default());
+        set_msgs(&view, vec![silent], cx);
+        assert!(shown(cx, "chat-copy-0"));
+    }
+
+    #[gpui::test]
+    fn export_writes_markdown_or_says_why_not(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let notice =
+            |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.notice.clone().unwrap());
+        set_msgs(&view, vec![msg(Role::User, "Hello, world!")], cx);
+        click(cx, "chat-export");
+        let path = notice(cx).strip_prefix("Exported to ").unwrap().to_string();
+        assert!(path.ends_with("Hello--world-.md"), "{path}");
+        assert!(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("Hello, world!")
+        );
+
+        set_msgs(&view, vec![msg(Role::User, "???")], cx);
+        click(cx, "chat-export");
+        assert!(notice(cx).ends_with("chat.md"));
+
+        // Without a Downloads folder the state directory takes it.
+        view.update(cx, |v, cx| {
+            v.downloads_dir = None;
+            v.export_markdown(cx);
+        });
+        assert!(sandbox.state().join("chat.md").is_file());
+        view.update(cx, |v, cx| {
+            v.downloads_dir = Some(sandbox.dir.path().join("missing"));
+            v.export_markdown(cx);
+        });
+        assert!(notice(cx).starts_with("export failed"));
+    }
+
+    #[gpui::test]
+    fn storage_failures_are_reported(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        // A file where the sessions folder belongs: nothing can be saved.
+        std::fs::write(sandbox.state().join("sessions"), "").unwrap();
+        type_in(&view, "hi", cx);
+        click(cx, "chat-send");
+        answered(&view, cx);
+        assert!(view.read_with(cx, |v, _| v.notice.is_some() && v.current_session.is_none()));
+
+        std::fs::remove_file(sandbox.state().join("sessions")).unwrap();
+        std::fs::create_dir_all(sandbox.state().join("sessions/x.json")).unwrap();
+        view.update(cx, |v, cx| {
+            v.notice = None;
+            v.delete_session("x", cx);
+            assert!(v.notice.is_some());
+
+            v.cmds = Err("no state".into());
+            v.notice = None;
+            v.delete_session("x", cx);
+            v.autosave(cx);
+            assert_eq!(v.notice, None);
+            v.export_markdown(cx);
+            assert_eq!(
+                v.notice.as_deref(),
+                Some("export failed: no state directory")
+            );
+            v.toggle_recording(cx);
+            assert_eq!(v.state.error.as_deref(), Some("no state directory"));
+        });
+    }
+
+    #[gpui::test]
+    fn presets_and_thinking_travel_with_the_request(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        click(cx, "chat-preset");
+        click(cx, "preset-Translator");
+        assert_eq!(view.read_with(cx, |v, _| v.selected_preset), Some(2));
+        assert!(!shown(cx, "preset-Translator"), "picking closes the menu");
+        click(cx, "chat-preset");
+        click(cx, "chat-preset");
+        assert!(!shown(cx, "preset-No preset"));
+        click(cx, "chat-think");
+        assert!(view.read_with(cx, |v, _| v.thinking));
+        type_in(&view, "hi", cx);
+        click(cx, "chat-send");
+        answered(&view, cx);
+        let request = compact(&sandbox.requests().pop().unwrap());
+        assert!(
+            request.contains(r#""reasoning_effort":"high""#),
+            "{request}"
+        );
+        assert!(request.contains(r#""role":"system""#), "{request}");
+        click(cx, "chat-think");
+        click(cx, "chat-preset");
+        click(cx, "preset-No preset");
+        assert!(view.read_with(cx, |v, _| !v.thinking && v.selected_preset.is_none()));
+    }
+
+    #[gpui::test]
+    fn the_model_menu_picks_and_loads(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        // Without a library the menu is an empty panel.
+        click(cx, "chat-model");
+        assert!(!shown(cx, "pick-load-alpha"));
+        click(cx, "chat-model");
+
+        // Nor is there anything to switch.
+        click(cx, "chat-gpu");
+        assert!(view.read_with(cx, |v, _| v.state.error.is_none()));
+
+        sandbox.models(&[]);
+        let library = with_library(&sandbox, &view, cx);
+        click(cx, "chat-model");
+        assert!(!shown(cx, "pick-load-alpha"), "only the hint");
+        click(cx, "chat-model");
+        // Picking an accelerator with no model at all explains itself.
+        click(cx, "chat-gpu");
+        assert!(view.read_with(cx, |v, _| {
+            v.state.error.as_ref().unwrap().contains("Downloads")
+        }));
+
+        // With a library and nothing loaded, the first model is the one.
+        sandbox.models(&["alpha"]);
+        click(cx, "chat-model");
+        click(cx, "chat-npu");
+        settle(cx, |cx| library.read_with(cx, |l, _| l.loading.is_none()));
+        assert_eq!(
+            cx.update(|_, cx| crate::ui::active_model(cx)),
+            Some("alpha,npu".into())
+        );
+        cx.update(|_, cx| crate::ui::set_active_model(None, &sandbox.state(), cx));
+        for (label, backend) in [
+            ("GPU", Some(Backend::Gpu)),
+            ("NPU", Some(Backend::Npu)),
+            ("Auto", None),
+            ("CPU", Some(Backend::Cpu)),
+        ] {
+            click(cx, format!("pick-alpha-{label}"));
+            assert!(library.read_with(cx, |l, _| l.choice.get("alpha").copied() == backend));
+        }
+        click(cx, "pick-load-alpha");
+        settle(cx, |cx| library.read_with(cx, |l, _| l.loading.is_none()));
+        let active = |cx: &mut VisualTestContext| cx.update(|_, cx| crate::ui::active_model(cx));
+        assert_eq!(active(cx), Some("alpha,cpu".into()));
+
+        // The loaded row offers a reload.
+        click(cx, "chat-model");
+        assert!(shown(cx, "pick-load-alpha"));
+        click(cx, "chat-model");
+
+        // The header switch reloads on another accelerator, not the same one.
+        click(cx, "chat-cpu");
+        assert!(library.read_with(cx, |l, _| l.loading.is_none()));
+        click(cx, "chat-npu");
+        settle(cx, |cx| library.read_with(cx, |l, _| l.loading.is_none()));
+        assert_eq!(active(cx), Some("alpha,npu".into()));
+        // While a load or a reply runs, the switch waits.
+        library.update(cx, |l, cx| {
+            l.loading = Some("alpha".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "chat-gpu");
+        library.update(cx, |l, cx| {
+            l.loading = None;
+            cx.notify();
+        });
+        view.update(cx, |v, cx| {
+            v.state.busy = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "chat-gpu");
+        assert_eq!(active(cx), Some("alpha,npu".into()));
+
+        // A model loaded without a named accelerator shows its id alone.
+        cx.update(|_, cx| crate::ui::set_active_model(Some("alpha".into()), &sandbox.state(), cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn voice_records_then_sends_the_clip(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let toggle = |cx: &mut VisualTestContext| click(cx, "chat-mic");
+        let idle = |cx: &mut VisualTestContext| {
+            settle(cx, |cx| {
+                view.read_with(cx, |v, _| {
+                    v.recording.is_none() && !v.sending && !v.state.busy
+                })
+            });
+        };
+        toggle(cx);
+        assert!(view.read_with(cx, |v, _| v.recording.is_some()));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        toggle(cx);
+        idle(cx);
+        let sent = view.read_with(cx, |v, _| v.state.msgs[0].clone());
+        assert_eq!(sent.attachments.len(), 1);
+        assert_eq!(sent.content, "Answer what is said in the audio.");
+
+        // A typed draft is left for the user to send with the clip.
+        type_in(&view, "and this", cx);
+        toggle(cx);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        toggle(cx);
+        idle(cx);
+        assert_eq!(draft(&view, cx), "and this");
+        assert_eq!(view.read_with(cx, |v, _| v.pending.len()), 1);
+
+        std::fs::write(sandbox.state().join("mic-fail"), "").unwrap();
+        toggle(cx);
+        toggle(cx);
+        idle(cx);
+        assert!(view.read_with(cx, |v, _| {
+            v.state
+                .error
+                .as_ref()
+                .unwrap()
+                .starts_with("recording failed")
+        }));
+
+        std::fs::remove_file(sandbox.state().join("fake-mic")).unwrap();
+        toggle(cx);
+        assert!(view.read_with(cx, |v, _| v.recording.is_none() && v.state.error.is_some()));
+    }
+
+    #[gpui::test]
+    fn a_first_npu_reply_warns_that_it_is_slow(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        cx.update(|_, cx| {
+            crate::ui::set_active_model(Some("alpha,npu".into()), &sandbox.state(), cx)
+        });
+        view.update(cx, |v, cx| {
+            v.state.msgs = vec![msg(Role::User, "q")];
+            v.state.busy = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, "chat-stop"));
+    }
+
+    #[gpui::test]
+    fn a_long_reply_keeps_the_newest_text_in_view(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(500.)));
+        let long = vec![msg(Role::Assistant, &"line\n\n".repeat(80))];
+        set_msgs(&view, long.clone(), cx);
+        view.update(cx, |v, cx| {
+            v.state.busy = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let bottom = view.read_with(cx, |v, _| (v.scroll.offset().y, v.scroll.max_offset().y));
+        assert!(bottom.1 > px(0.), "the transcript scrolls");
+        assert_eq!(bottom.0, -bottom.1);
+        // Scrolled up by hand, it stays where it was put.
+        view.update(cx, |v, cx| {
+            v.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.scroll.offset().y), px(0.));
+    }
+
+    #[gpui::test]
+    fn the_consumer_ends_with_the_view(cx: &mut TestAppContext) {
+        let view = cx.new(|cx| ChatView::with_cmds(Err("unset".into()), cx));
+        let tx = view.update(cx, |v, cx| {
+            v.start_consumer(cx);
+            v.tx.clone()
+        });
+        cx.run_until_parked();
+        drop(view);
+        tx.send_blocking(ChatEvent::Done { turn: 0 }).unwrap();
+        cx.run_until_parked();
     }
 }

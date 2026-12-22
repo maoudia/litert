@@ -85,6 +85,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unreadable_oversized_and_binary_files_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            Attachment::new(path)
+        };
+        let part = |a: &Attachment| a.part().unwrap_err();
+        assert!(
+            part(&Attachment::new(dir.path().join("gone.txt"))).starts_with("cannot read gone.txt")
+        );
+        assert!(part(&Attachment::new(dir.path().to_path_buf())).starts_with("cannot read "));
+        let at_limit = vec![b'a'; TEXT_LIMIT as usize];
+        assert!(file("fits.txt", &at_limit).part().is_ok());
+        let over = vec![b'a'; TEXT_LIMIT as usize + 1];
+        assert_eq!(part(&file("big.txt", &over)), "big.txt is over 200 KB");
+        assert_eq!(
+            part(&file("blob.bin", &[0xff, 0xfe])),
+            "blob.bin is not a text, image or audio file"
+        );
+        let jpg = file("a.JPG", b"x").part().unwrap();
+        assert_eq!(jpg["image_url"]["url"], "data:image/jpeg;base64,eA==");
+        let wav = file("a.wav", b"x").part().unwrap();
+        assert_eq!(wav["input_audio"]["format"], "wav");
+        assert_eq!(Attachment::new("/".into()).name(), "");
+    }
+
+    #[test]
     fn files_become_the_matching_content_part() {
         let dir = tempfile::tempdir().unwrap();
         let file = |name: &str, bytes: &[u8]| {

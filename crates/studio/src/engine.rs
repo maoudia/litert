@@ -121,6 +121,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn backends_have_their_wire_and_screen_names() {
+        assert_eq!(Backend::AUTO.map(Backend::id), ["gpu", "npu", "cpu"]);
+        assert_eq!(Backend::AUTO.map(Backend::label), ["GPU", "NPU", "CPU"]);
+    }
+
+    #[test]
     fn parses_list_output() {
         let text = "Listing models in: /x\nID      SIZE      MODIFIED\n\
                     gemma4-e2b-32k    3.0 GB    2026-12-20 17:15:02\n";

@@ -1,5 +1,5 @@
 //! Live-follow server log view with a case-insensitive text filter and a
-//! level filter. Polls `ServerCmds::logs_tail` every second.
+//! minimum level. Polls `ServerCmds::logs_tail` every second.
 
 use std::time::Duration;
 
@@ -16,7 +16,7 @@ use crate::ui::widgets::{self, Kind};
 pub struct LogView {
     cmds: Option<ServerCmds>,
     pub raw: String,
-    pub level: Option<Level>,
+    pub level: Level,
     /// Entries whose full text is shown.
     open: HashSet<usize>,
     pub error: Option<String>,
@@ -29,7 +29,13 @@ pub struct LogView {
 // heights if people need to scroll further back.
 const SHOWN: usize = 400;
 
-const LEVELS: [&str; 4] = ["ALL", "INFO", "WARN", "ERROR"];
+const LEVELS: [Level; 5] = [
+    Level::Trace,
+    Level::Debug,
+    Level::Info,
+    Level::Warn,
+    Level::Error,
+];
 
 impl LogView {
     pub fn new(cmds: Option<ServerCmds>, cx: &mut Context<Self>) -> Self {
@@ -37,7 +43,7 @@ impl LogView {
         Self {
             cmds,
             raw: String::new(),
-            level: None,
+            level: Level::Info,
             open: HashSet::new(),
             error: None,
             needle_input,
@@ -71,13 +77,10 @@ impl LogView {
 
     /// Poll the log every second (called once from the app shell).
     pub fn start_polling(&mut self, cx: &mut Context<Self>) {
-        if self.polling_started || self.cmds.is_none() {
-            return;
-        }
-        self.polling_started = true;
-        let Some(cmds) = self.cmds.clone() else {
+        let Some(cmds) = self.cmds.clone().filter(|_| !self.polling_started) else {
             return;
         };
+        self.polling_started = true;
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -105,7 +108,7 @@ impl LogView {
         .detach();
     }
 
-    fn set_level(&mut self, level: Option<Level>, cx: &mut Context<Self>) {
+    fn set_level(&mut self, level: Level, cx: &mut Context<Self>) {
         self.level = level;
         self.open.clear();
         cx.notify();
@@ -126,12 +129,13 @@ impl LogView {
         let (fg, bg) = match e.level {
             Level::Error => (theme.danger, theme.danger_bg),
             Level::Warn => (theme.warn, theme.warn_bg),
-            Level::Info => (theme.muted, theme.hover),
+            _ => (theme.muted, theme.hover),
         };
         let open = self.open.contains(&i);
         let detail = e.detail.filter(|_| open);
         div()
             .id(("log", i))
+            .debug_selector(move || format!("log-{i}"))
             .flex()
             .flex_none()
             .w_full()
@@ -196,7 +200,6 @@ impl gpui::Render for LogView {
         if self.scroll.offset().y <= -self.scroll.max_offset().y + gpui::px(24.) {
             self.scroll.scroll_to_bottom();
         }
-        let level_now = self.level.map_or("ALL", Level::label);
         div()
             .flex()
             .flex_col()
@@ -211,28 +214,24 @@ impl gpui::Render for LogView {
                     .gap_2()
                     .items_center()
                     .child(div().flex_1().child(self.needle_input.clone()))
-                    .child(
-                        widgets::segmented(&theme).children(LEVELS.iter().map(|lvl| {
-                            let label = *lvl;
-                            let value = [Level::Info, Level::Warn, Level::Error]
-                                .into_iter()
-                                .find(|l| l.label() == label);
-                            let active = level_now == label;
-                            div()
-                                .id(label)
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(if active { theme.accent } else { theme.muted })
-                                .when(active, |this| this.bg(theme.accent_soft))
-                                .child(label)
-                                .on_click(cx.listener(move |view, _: &gpui::ClickEvent, _w, cx| {
-                                    view.set_level(value, cx);
-                                }))
-                        })),
-                    )
+                    .child(widgets::segmented(&theme).children(LEVELS.map(|level| {
+                        let label = level.label();
+                        let active = self.level == level;
+                        div()
+                            .id(label)
+                            .debug_selector(move || format!("level-{label}"))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .text_xs()
+                            .cursor_pointer()
+                            .text_color(if active { theme.accent } else { theme.muted })
+                            .when(active, |this| this.bg(theme.accent_soft))
+                            .child(label)
+                            .on_click(cx.listener(move |view, _: &gpui::ClickEvent, _w, cx| {
+                                view.set_level(level, cx);
+                            }))
+                    })))
                     .child(widgets::button(
                         "logs-copy",
                         None,
@@ -272,10 +271,127 @@ impl gpui::Render for LogView {
                             div()
                                 .p_4()
                                 .text_color(theme.muted)
-                                .child("Nothing to show. Click a level or clear the filter."),
+                                .child("Nothing to show. Choose TRACE or clear the filter."),
                         )
                     })
                     .children(rows),
             )
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ui_tests {
+    use super::*;
+    use crate::ui::testing::*;
+
+    const LOG: &str = concat!(
+        "127.0.0.1 - - [22/Dec/2026 22:02:40] \"POST /v1/chat/completions HTTP/1.1\" 200 -\n",
+        "something odd: warning\n",
+        "127.0.0.1 - - [22/Dec/2026 22:02:53] code 500, message Failed: LiteRtLmError('x? boom')\n",
+    );
+
+    #[gpui::test]
+    fn levels_rows_copy_and_refresh(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let file = lmkit_core::supervisor::log_file(&sandbox.state());
+        std::fs::write(&file, LOG).unwrap();
+        let cmds = sandbox.env.server_cmds().unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| LogView::new(Some(cmds), cx));
+        roomy(cx);
+        // Copy does nothing while there is nothing to copy.
+        click(cx, "logs-copy");
+        assert!(cx.read_from_clipboard().is_none());
+
+        click(cx, "logs-refresh");
+        assert_eq!(view.read_with(cx, |v, _| v.raw.lines().count()), 3);
+        assert!(shown(cx, "log-2"), "INFO shows every entry here");
+        for level in ["level-TRACE", "level-DEBUG"] {
+            click(cx, level);
+            assert!(shown(cx, "log-2"));
+        }
+        click(cx, "level-WARN");
+        assert!(shown(cx, "log-1") && !shown(cx, "log-2"));
+        click(cx, "level-ERROR");
+        assert!(shown(cx, "log-0") && !shown(cx, "log-1"));
+
+        // A click opens an entry, a second one closes it.
+        click(cx, "log-0");
+        assert!(view.read_with(cx, |v, _| v.open.contains(&0)));
+        click(cx, "log-0");
+        assert!(view.read_with(cx, |v, _| v.open.is_empty()));
+        click(cx, "log-0");
+        click(cx, "level-INFO");
+        assert!(view.read_with(cx, |v, _| v.open.is_empty() && v.level == Level::Info));
+
+        click(cx, "logs-copy");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some(LOG.trim_end())
+        );
+
+        // An unreadable log is reported, then clears once it reads again.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        click(cx, "logs-refresh");
+        assert!(view.read_with(cx, |v, _| v.error.is_some()));
+        std::fs::remove_dir(&file).unwrap();
+        click(cx, "logs-refresh");
+        assert!(view.read_with(cx, |v, _| v.error.is_none() && v.raw.is_empty()));
+        assert!(!shown(cx, "log-0"));
+    }
+
+    #[gpui::test]
+    fn scrolled_up_stays_where_the_reader_put_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| LogView::new(None, cx));
+        cx.simulate_resize(gpui::size(px(800.), px(300.)));
+        view.update(cx, |v, cx| {
+            v.raw = "line\n".repeat(100);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            assert!(v.scroll.max_offset().y > px(0.));
+            v.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |v, _| v.scroll.offset().y), px(0.));
+    }
+
+    #[gpui::test]
+    fn polling_follows_the_log_until_the_view_is_gone(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let file = lmkit_core::supervisor::log_file(&sandbox.state());
+        let cmds = sandbox.env.server_cmds().unwrap();
+        let view = cx.new(|cx| LogView::new(Some(cmds), cx));
+        let tick = |cx: &mut gpui::TestAppContext| {
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        view.update(cx, |v, cx| {
+            v.start_polling(cx);
+            v.start_polling(cx);
+        });
+        std::fs::write(&file, "one\n").unwrap();
+        tick(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.raw.clone()), "one");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        tick(cx);
+        assert!(view.read_with(cx, |v, _| v.error.is_some()));
+        drop(view);
+        tick(cx);
+        tick(cx);
+    }
+
+    #[gpui::test]
+    fn without_commands_there_is_nothing_to_read(cx: &mut gpui::TestAppContext) {
+        let view = cx.new(|cx| LogView::new(None, cx));
+        view.update(cx, |v, cx| {
+            v.refresh(cx);
+            v.start_polling(cx);
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| !v.polling_started && v.raw.is_empty()));
     }
 }

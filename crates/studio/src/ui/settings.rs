@@ -16,7 +16,6 @@ pub struct SettingsView {
     pub loaded: bool,
     pub load_error: Option<String>,
     pub error: Option<String>,
-    pub saving: bool,
     pub saved_flash: bool,
     host: Entity<TextInput>,
     port: Entity<TextInput>,
@@ -28,10 +27,6 @@ pub struct SettingsView {
 }
 
 impl SettingsView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self::from_state_dir(lmkit_core::supervisor::state_dir(), cx)
-    }
-
     pub fn from_state_dir(state_dir: Result<PathBuf, String>, cx: &mut Context<Self>) -> Self {
         let mk = |placeholder: &str, cx: &mut Context<Self>| {
             cx.new(|cx| TextInput::new(placeholder, cx))
@@ -41,7 +36,6 @@ impl SettingsView {
             loaded: false,
             load_error: None,
             error: None,
-            saving: false,
             saved_flash: false,
             host: mk("127.0.0.1", cx),
             port: mk("9379", cx),
@@ -100,9 +94,10 @@ impl SettingsView {
 
     /// Validate and persist the form.
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        if !self.loaded || self.saving {
+        // Saving stays off until a load succeeded, which needs a state dir.
+        let Some(dir) = self.state_dir.clone().ok().filter(|_| self.loaded) else {
             return;
-        }
+        };
         let port_raw = self.port.read(cx).content().trim().to_string();
         let tokens_raw = self.max_tokens.read(cx).content().trim().to_string();
         let port = if port_raw.is_empty() {
@@ -146,22 +141,12 @@ impl SettingsView {
             max_tokens,
             binary: text(&self.binary, cx),
         };
-        let dir = match self.state_dir.clone() {
-            Ok(dir) => dir,
-            Err(e) => {
-                self.error = Some(e);
-                cx.notify();
-                return;
-            }
-        };
-        self.saving = true;
         self.error = None;
         self.saved_flash = false;
         match config::save(&config::path(&dir), &cfg) {
             Ok(()) => self.saved_flash = true,
             Err(e) => self.error = Some(e),
         }
-        self.saving = false;
         cx.notify();
     }
 }
@@ -214,6 +199,7 @@ impl gpui::Render for SettingsView {
                         .child(
                             div()
                                 .id("settings-retry")
+                                .debug_selector(|| "settings-retry".into())
                                 .px_3()
                                 .py_1()
                                 .rounded_md()
@@ -320,9 +306,9 @@ impl gpui::Render for SettingsView {
                             .child(widgets::button(
                                 "settings-save",
                                 None,
-                                if self.saving { "Saving…" } else { "Save" },
+                                "Save",
                                 Kind::Primary,
-                                self.saving,
+                                false,
                                 &theme,
                                 cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.save(cx)),
                             ))
@@ -387,5 +373,97 @@ mod tests {
         view.read_with(cx, |view, _| {
             assert!(view.error.as_deref().unwrap_or("").contains("max_tokens"));
         });
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ui_tests {
+    use super::*;
+    use crate::ui::testing::*;
+
+    #[gpui::test]
+    fn editing_and_saving_by_clicking(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let file = config::path(&sandbox.state());
+        std::fs::write(
+            &file,
+            "host = \"127.0.0.1\"\nport = 9000\nmodel = \"m\"\nsystem = \"s\"\nbackend = \"cpu\"\nmax_tokens = 5\nbinary = \"/b\"\n",
+        )
+        .unwrap();
+        let state = sandbox.env.state_dir.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| SettingsView::from_state_dir(state, cx));
+        roomy(cx);
+        // Nothing can be saved before the file was read.
+        view.update(cx, |v, cx| v.save(cx));
+        assert!(!view.read_with(cx, |v, _| v.saved_flash));
+
+        view.update(cx, |v, cx| v.load(cx));
+        cx.run_until_parked();
+        for (segment, backend) in [("GPU", "gpu"), ("NPU", "npu"), ("CPU", "cpu"), ("Auto", "")] {
+            click(cx, segment);
+            assert_eq!(
+                view.read_with(cx, |v, cx| v.backend.read(cx).content().to_string()),
+                backend
+            );
+        }
+        click(cx, "settings-save");
+        assert!(view.read_with(cx, |v, _| v.saved_flash));
+        let cfg = config::load(&file).unwrap();
+        assert_eq!((cfg.port, cfg.max_tokens), (Some(9000), Some(5)));
+        assert_eq!(cfg.backend, None, "Auto removes the key");
+        assert_eq!(cfg.binary.as_deref(), Some("/b"));
+
+        for (field, value, expected) in [("port", "0", "port"), ("port", "70000", "port")] {
+            view.update(cx, |v, cx| {
+                assert_eq!(field, "port");
+                v.port.update(cx, |i, cx| i.set_content(value, cx));
+                v.save(cx);
+            });
+            assert!(view.read_with(cx, |v, _| v.error.as_ref().unwrap().starts_with(expected)));
+        }
+        view.update(cx, |v, cx| {
+            v.port.update(cx, |i, cx| i.set_content("65535", cx));
+            v.max_tokens.update(cx, |i, cx| i.set_content("1", cx));
+            v.save(cx);
+        });
+        let cfg = config::load(&file).unwrap();
+        assert_eq!((cfg.port, cfg.max_tokens), (Some(65535), Some(1)));
+
+        // A write that fails is shown instead of "Saved.".
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        click(cx, "settings-save");
+        assert!(view.read_with(cx, |v, _| v.error.is_some() && !v.saved_flash));
+    }
+
+    #[gpui::test]
+    fn a_broken_file_blocks_saving_until_retried(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let file = config::path(&sandbox.state());
+        std::fs::write(&file, "not toml [").unwrap();
+        let state = sandbox.env.state_dir.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| SettingsView::from_state_dir(state, cx));
+        roomy(cx);
+        view.update(cx, |v, cx| v.load(cx));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.load_error.is_some() && !v.loaded));
+        assert!(!shown(cx, "settings-save"));
+
+        std::fs::write(&file, "port = 1234\n").unwrap();
+        click(cx, "settings-retry");
+        assert!(view.read_with(cx, |v, _| v.load_error.is_none() && v.loaded));
+    }
+
+    #[gpui::test]
+    fn no_state_directory_is_reported(cx: &mut gpui::TestAppContext) {
+        let view = cx.new(|cx| SettingsView::from_state_dir(Err("no home".into()), cx));
+        view.update(cx, |v, cx| {
+            v.load(cx);
+            v.save(cx);
+        });
+        assert_eq!(
+            view.read_with(cx, |v, _| v.load_error.clone()),
+            Some("no home".into())
+        );
     }
 }
