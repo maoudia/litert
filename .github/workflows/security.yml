@@ -6,9 +6,8 @@ name: Security
 #   the runner requirement (rustup + cargo) is preinstalled on ubuntu-latest.
 # - cargo-deny: the license/ban/advisory/source policy of deny.toml.
 # - cargo-audit: the RustSec advisory gate on the lockfile.
-# - dependency-review on PRs + an OSV scan of both lockfiles (Cargo.lock and
-#   the studio frontend's package-lock.json). RetroBoard's OSV report script
-#   is Node-specific; the table output below is the adaptation.
+# - dependency-review on PRs + an OSV scan of Cargo.lock. RetroBoard's OSV
+#   report script is Node-specific; the table output below is the adaptation.
 # Note: code scanning must be enabled for the repository (Settings → Code
 # security and analysis); the first analyze run fails loudly if it is not.
 
@@ -101,4 +100,3 @@ jobs:
         with:
           scan-args: |-
             --lockfile=Cargo.lock
-            --lockfile=crates/studio/package-lock.json

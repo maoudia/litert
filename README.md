@@ -41,8 +41,10 @@ lmkit stop                         # terminate it
   backend pickers, and cancellation that keeps the partial turn.
 - **Model registry management** — import from Hugging Face, list, rename,
   delete; all passed through to `litert-lm` with its raw output.
-- **Desktop app** — LMKit Studio (Tauri): server, chat, models and settings
-  views over the same core.
+- **Desktop app** — LMKit Studio (GPUI, native): server, chat, models and
+  settings views over the same core — with live log filtering, persistent
+  chat sessions, Markdown export, system-prompt presets, tokens/sec and
+  keyboard shortcuts.
 - **Hexagonal core** — `lmkit-core` holds the domain logic (process
   supervisor, OpenAI client, config, logs) with no CLI/GUI dependencies; the
   CLI and the studio are thin shells driving one protocol and one
@@ -66,7 +68,7 @@ all three platforms:
 
 ```bash
 mise trust        # trust this repo's mise.toml (once)
-mise install      # rust + python + node + cargo-llvm-cov
+mise install      # rust + python + node + cargo-llvm-cov (node: report converters)
 mise run setup    # .venv with litert-lm
 ```
 
@@ -102,8 +104,8 @@ Cargo workspace:
   OpenAI-compatible client, and the process supervisor. No CLI/GUI deps.
 - `crates/cli` — `lmkit`: the clap command-line tool, a thin shell over
   the core.
-- `crates/studio` — `lmkit-studio`: the Tauri desktop app (M2: Server view,
-  M3: Chat view, M4: Models + Settings views).
+- `crates/studio` — `lmkit-studio`: the native GPUI desktop app (Server,
+  Chat, Models and Settings views).
 
 Both binaries share one core; the CLI and the studio drive the same server
 and the same `~/.lmkit` state.
@@ -113,7 +115,7 @@ and the same `~/.lmkit` state.
 ```mermaid
 flowchart LR
     CLI["lmkit (CLI)"] --> CORE["lmkit-core<br/>supervisor · openai · config · domain · logs"]
-    STUDIO["LMKit Studio<br/>(Tauri desktop shell)"] --> CORE
+    STUDIO["LMKit Studio<br/>(GPUI desktop shell)"] --> CORE
     CORE -->|"OpenAI-compatible HTTP"| SERVER["litert-lm server"]
     CORE -->|"reads / writes"| STATE[("~/.lmkit<br/>server.pid · server.log · config.toml")]
 ```
@@ -126,46 +128,44 @@ The crate-by-crate breakdown is in [Repository layout](#repository-layout).
 
 ## LMKit Studio (desktop app)
 
-The Tauri desktop app in `crates/studio`. M2 ships the **Server view**:
-a status card (running state, pid, `host:port`, effective binary and its
-source), Start/Stop buttons, and the server log tail with a refresh button.
-M3 adds the **Chat view** with streaming replies. M4 adds the **Models
-view** — registry ops (list, import, rename, delete) that pass through to
-`litert-lm` and show its raw output — and the **Settings view**, a
-`config.toml` editor whose Save stays disabled until a load succeeds, so
-a broken file is never overwritten. Chat gains a model picker and a Stop
-button: cancelling aborts the stream at the next token boundary and keeps
-the partial text (the turn ends normally). Imports have no cancel — a
-running import runs to completion.
+The native GPUI app in `crates/studio` (no webview, no Node runtime). It
+keeps the command layer over `lmkit-core` and renders:
 
-<p align="center">
-  <img src="docs/screenshots/server.png" alt="Server view: status card, Start/Stop buttons, server log tail" width="48%">
-  <img src="docs/screenshots/chat.png" alt="Chat view: streaming reply, model picker, Stop button" width="48%">
-  <img src="docs/screenshots/models.png" alt="Models view: registry list, import, rename, delete" width="48%">
-  <img src="docs/screenshots/settings.png" alt="Settings view: config.toml editor with the Save guard" width="48%">
-</p>
-<p align="center"><i>Server · Chat · Models · Settings</i></p>
+- **Server view** — status card (running state, pid, `host:port`, effective
+  binary and its source), Start/Stop buttons, and a live-follow server log
+  tail with a case-insensitive text filter, level filter and Refresh button.
+- **Chat view** — streaming replies, model picker, Stop button (aborts at the
+  next token boundary and keeps the partial text), persistent sessions in
+  `~/.lmkit/sessions`, copy-message, Markdown export to Downloads, system
+  prompt presets, and a tokens/sec readout.
+- **Models view** — registry ops (list, import, rename, delete) that pass
+  through to `litert-lm` and show its raw output. Imports have no cancel — a
+  running import runs to completion.
+- **Settings view** — a `config.toml` editor whose Save stays disabled until
+  a load succeeds, so a broken file is never overwritten.
 
-Dev run (Node.js comes from `mise install`; `mise run setup` first for the
-`litert-lm` venv):
+Keyboard shortcuts: `Cmd/Ctrl+1…4` switch tabs, `Left`/`Right` and
+`Home`/`End` move across tabs (or the caret inside a text field), `Cmd/Ctrl+N`
+starts a new chat, `Cmd/Ctrl+K` focuses the chat input, `Enter` sends,
+`Shift+Enter` inserts a newline, and `Esc` cancels the running turn.
+
+Dev run (`mise run setup` first for the `litert-lm` venv):
 
 ```bash
-cd crates/studio && npm ci          # once
-mise run studio                     # from the repo root; opens the app
+mise run studio                     # cargo run -p lmkit-studio
 ```
 
-The Rust side embeds the built frontend (`generate_context!` reads
-`crates/studio/web/dist`), so build it once with `mise run studio-frontend`
-(`npm ci && npm run build`). `mise run test`, `mise run clippy` and
-`mise run coverage` build it first automatically — on a fresh clone,
-`cargo test` works with no manual step.
+On Linux the GPUI build/runtime needs the graphics development packages:
 
-Frontend tests run with vitest (`cd crates/studio && npm test`) and the
-Svelte/TypeScript layer is type-checked with `npm run check`
-(svelte-check); the Rust command layer with `cargo test -p lmkit-studio`.
-CI builds and tests the app — vitest plus svelte-check — on macOS, Ubuntu
-and Windows. GUI behavior and real bundle builds are owner-verified: first
-run, walk [docs/SMOKE.md](docs/SMOKE.md).
+```bash
+sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+  libasound2-dev libfontconfig-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev xvfb
+```
+
+Tests: `cargo test -p lmkit-studio` (headless GPUI tests on Linux run under
+`xvfb-run`). CI runs clippy and the tests on macOS, Ubuntu and Windows. GUI
+behavior and real bundle builds are owner-verified: first run, walk
+[docs/SMOKE.md](docs/SMOKE.md).
 
 ## Packaging & releases
 
@@ -174,9 +174,9 @@ e.g. `v0.2.0`) builds everything and attaches it to the GitHub Release:
 
 | Platform | CLI | LMKit Studio |
 |---|---|---|
-| macOS (arm64 + x86_64) | `lmkit-<target>` | `lmkit-studio-<target>.dmg` |
-| Linux x86_64 | `lmkit-x86_64-unknown-linux-gnu` | `.deb` + `.AppImage` + `lmkit-studio-x86_64.flatpak` |
-| Windows x86_64 | `lmkit-x86_64-pc-windows-msvc.exe` | `.msi` + `-setup.exe` (NSIS) |
+| macOS (arm64 + x86_64) | `lmkit-<target>` | `lmkit-studio-<target>.tar.gz` (contains `LMKit Studio.app`) |
+| Linux x86_64 | `lmkit-x86_64-unknown-linux-gnu` | `lmkit-studio-x86_64-unknown-linux-gnu.tar.gz` + `lmkit-studio-x86_64.flatpak` |
+| Windows x86_64 | `lmkit-x86_64-pc-windows-msvc.exe` | `lmkit-studio-x86_64-pc-windows-msvc.zip` |
 
 Every release asset ships with a **cosign keyless signature** (a single
 `.bundle` beside it — signature + certificate identifying this repo's release
@@ -205,19 +205,20 @@ certificate yet — a v1 decision):
 
 Install:
 
-- macOS: open the `.dmg` and drag the app to Applications.
-- Linux: install the `.deb` with your package manager, or run the
-  `.AppImage` (`chmod +x` first), or
+- macOS: extract `tar -xzf lmkit-studio-<target>.tar.gz`, drag
+  **LMKit Studio.app** to Applications, then right-click → **Open** the
+  first time.
+- Linux: extract `tar -xzf lmkit-studio-<target>.tar.gz` and run
+  `./lmkit-studio` (`chmod +x` first), or
   `flatpak install --user ./lmkit-studio-x86_64.flatpak` (pulls the GNOME 51
   runtime from Flathub). The flatpak sandbox does not carry the `litert-lm`
   server itself: start it on the host (`lmkit start`) and the app connects
   to it at the default `127.0.0.1:9379`.
-- Windows: run the `.msi` or the `-setup.exe`.
+- Windows: extract the `.zip` and run `lmkit-studio.exe`.
 
 Flatpak local build (same bundle the release job produces):
 
 ```bash
-cd crates/studio && npm ci && npm run build && cd ../..   # frontend is embedded
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak-builder --user --repo=repo build flatpak/com.github.maoudia.lmkit.studio.yml
 flatpak build-bundle repo lmkit-studio-x86_64.flatpak com.github.maoudia.lmkit.studio \
@@ -296,12 +297,8 @@ cargo +nightly fuzz run config_toml        # repo root (cargo-fuzz resolves
 cargo mutants --dir crates/core/src --timeout 60 -o mutation-out
                                            # mutation smoke (needs
                                            # cargo-mutants; CI uses -j 4)
-cd crates/studio && npm run e2e            # Playwright e2e: the built
-                                           # frontend in real Chromium
-                                           # against the mock Tauri bridge
-node crates/studio/e2e/capture.mjs         # re-capture the Studio
-                                           # screenshots above (needs web/
-                                           # dist built: npm run build)
+cargo test -p lmkit-studio                 # all Studio unit + integration
+                                           # tests (Linux: xvfb-run -a)
 ```
 
 To render an Allure report locally: download the
@@ -315,17 +312,14 @@ Quality runs in three layers — a push gate, post-gate reports, and a nightly
 fuzz — in the spirit of a RetroBoard-style estate:
 
 - **Push gate (CI)** — fmt / clippy / test on macOS, Ubuntu and Windows, the
-  coverage gate (**100% of functions, 0 uncovered lines** for core+cli), the
-  studio job (build + vitest + svelte-check) on all three OSes, and the
-  Playwright **e2e job**: 20 tests driving the built frontend in real
-  Chromium against the mock Tauri boundary (app logic real; only the bridge
-  mocked).
+  coverage gate (**100% of functions, 0 uncovered lines** for core+cli), and
+  the studio job (clippy + `cargo test -p lmkit-studio`, headless under
+  `xvfb-run` on Linux) on all three OSes.
 - **Post-gate reports** — after every CI run on main, the
   [Reports workflow](.github/workflows/reports.yml) re-runs the test suite
   and a mutation analysis against that exact commit and publishes an
   [Allure report](https://maoudia.github.io/litertlm-tools/) to GitHub Pages
-  — unit, mutation and, via a cross-run artifact download, the e2e suite
-  results in one place. Mutation analysis is `cargo-mutants` on `lmkit-core`
+  — unit and mutation results in one place. Mutation analysis is `cargo-mutants` on `lmkit-core`
   (v1 scope — the CLI is clap wiring), ratcheted against the floor armed in
   `.quality/mutation-floor.json` (**0.8201** — 114 of 139 scored mutants
   caught): a score regression fails the reports run (visible on main, does
@@ -344,7 +338,7 @@ fuzz — in the spirit of a RetroBoard-style estate:
   ([Fuzz workflow](.github/workflows/fuzz.yml)). A crash fails the nightly
   and uploads the crasher and corpus as artifacts.
 
-Plus: dependabot (cargo / npm / github-actions), and the report converters
+Plus: dependabot (cargo / github-actions), and the report converters
 themselves are unit-tested with `node:test`. The converters live in
 [scripts/quality/](scripts/quality/):
 

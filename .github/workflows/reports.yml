@@ -57,19 +57,12 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # lmkit-studio is Tauri: its build needs the WebKit dev packages on
-      # Linux — the same set ci.yml's studio job installs.
-      - name: Install Linux WebKit deps
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      # lmkit-studio (GPUI) needs Linux graphics deps; tests run headless.
+      - name: Install Linux graphics deps
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libfontconfig-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev xvfb
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      # The studio Rust tests need web/dist for tauri-build's generate_context!.
-      - name: Build studio frontend
-        working-directory: crates/studio
-        run: |
-          npm ci
-          npm run build
       # Pinned to the version the JUnit config below was verified against
       # (0.9.154). Bump deliberately, and re-check the config schema.
       - uses: taiki-e/install-action@v2
@@ -94,7 +87,7 @@ jobs:
           [profile.default.junit]
           path = "$GITHUB_WORKSPACE/junit.xml"
           EOF
-          cargo nextest run --workspace --config-file nextest-junit.toml
+          xvfb-run -a cargo nextest run --workspace --config-file nextest-junit.toml
       # always: junit.xml must reach the report even when tests fail — the
       # reports are how humans see why.
       - name: Convert JUnit to Allure
@@ -124,10 +117,6 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha || inputs.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      # Pin the converter runtime to the same version the tests job uses.
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
       # Tracks latest (cargo-binstall fallback). If cargo-mutants ever changes
       # the outcomes.json schema, the converters below fail loudly — that is
       # the guard, so no version pin here.
@@ -183,9 +172,6 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha || inputs.sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
       # Tracks latest, same as the ubuntu job — the converters fail loudly on
       # any outcomes.json schema change, which is the guard.
       - uses: taiki-e/install-action@v2
@@ -301,48 +287,31 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha || inputs.sha }}
           persist-credentials: false
       # Download each result set into its OWN directory, then merge explicitly
-      # below. Merging in place (merge-multiple + a second single-artifact
-      # download into the same path) once left `allure generate` — which reads
-      # its results directory NON-recursively — seeing only one set: an
-      # e2e-only report published while the unit+mutation downloads logged
-      # success. Separate dirs + an explicit recursive merge remove the
-      # ambiguity, and the verify step makes any future silent miss loud.
+      # below. Merging in place left `allure generate` — which reads its results
+      # directory NON-recursively — seeing only one set. An explicit recursive
+      # merge removes the ambiguity, and the verify step makes a silent miss loud.
       - uses: actions/download-artifact@v8
         with:
           pattern: allure-results-*
           path: results-same-run
           merge-multiple: true
-      # e2e results live in the triggering CI run — cross-run download needs
-      # an explicit token + run-id (the default client is run-scoped and would
-      # silently miss them). Skipped on workflow_dispatch, where no e2e run
-      # exists; dispatched reports simply never include e2e (accepted).
-      - if: github.event_name == 'workflow_run'
-        continue-on-error: true   # a cancelled/failed CI run leaves no artifact
-        uses: actions/download-artifact@v8
-        with:
-          name: allure-results-e2e
-          path: results-e2e
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
       - name: Merge result sets + verify completeness
         run: |
           set -euo pipefail
           mkdir -p allure-results
-          # Recursive find copes with whatever nesting each download produced;
+          # Recursive find copes with whatever nesting the download produced;
           # cp flattens every result into the one directory allure generate reads.
-          for d in results-same-run results-e2e; do
-            if [ -d "$d" ]; then
-              find "$d" -name '*.json' -exec cp -f {} allure-results/ \;
-            fi
-          done
+          if [ -d results-same-run ]; then
+            find results-same-run -name '*.json' -exec cp -f {} allure-results/ \;
+          fi
           n=$(find allure-results -maxdepth 1 -name '*-result.json' | wc -l | tr -d ' ')
           echo "merged $n result files into allure-results/"
           # The unit suite alone is ~170 tests. Far below 100 on a workflow_run
           # trigger means a result set went missing — fail loudly instead of
-          # publishing a partial report (the e2e-only bug this replaces).
+          # publishing a partial report.
           if [ "$GITHUB_EVENT_NAME" = "workflow_run" ] && [ "$n" -lt 100 ]; then
             echo "::error::only $n result files merged — a result set is missing"
-            find results-same-run results-e2e 2>/dev/null | head -40
+            find results-same-run 2>/dev/null | head -40
             exit 1
           fi
       - uses: actions/setup-java@v6
