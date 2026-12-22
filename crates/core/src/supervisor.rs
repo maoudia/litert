@@ -735,7 +735,7 @@ mod lifecycle_tests {
         let script = fake_script(
             tmp.path(),
             "litert-lm-ignorer",
-            "trap '' TERM\ntouch \"$(dirname \"$0\")/ready\"\nsleep 3",
+            "trap '' TERM\ntouch \"$(dirname \"$0\")/ready\"\nsleep 3\ntouch \"$(dirname \"$0\")/survived\"",
         );
         let mut child = Command::new(&script).spawn().unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -751,7 +751,10 @@ mod lifecycle_tests {
         assert!(ready_at.is_some(), "ignorer script never became ready");
         assert!(stop_with_grace(dir.path(), Duration::from_millis(300)).unwrap());
         assert!(!pid_file(dir.path()).exists());
+        // Killed, not left to finish its own sleep. (`alive` may already
+        // have reaped it, so the wait's result says nothing.)
         let _ = child.wait();
+        assert!(!tmp.path().join("survived").exists());
     }
 
     #[test]
