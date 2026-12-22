@@ -129,7 +129,7 @@ impl Sandbox {
         let d = self.dir.path().display();
         let script = format!(
             "#!/bin/sh\necho \"$@\" >> \"{d}/argv.txt\"\n\
-             if [ \"$1\" = serve ]; then while :; do sleep 0.2; done; fi\n\
+             if [ \"$1\" = serve ]; then i=0; while [ $i -lt 300 ]; do sleep 0.2; i=$((i+1)); done; exit 0; fi\n\
              if [ -f \"{d}/fail\" ]; then echo boom >&2; exit 1; fi\n\
              if [ \"$1\" = list ]; then cat \"{d}/list.txt\"; else echo ok; fi\n"
         );
