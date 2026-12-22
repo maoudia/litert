@@ -83,11 +83,6 @@
           "path": "crates/studio/Cargo.toml",
           "type": "toml",
           "jsonpath": "$.dependencies.lmkit-core.version"
-        },
-        {
-          "path": "crates/studio/tauri.conf.json",
-          "type": "json",
-          "jsonpath": "$.version"
         }
       ]
     }

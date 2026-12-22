@@ -31,7 +31,7 @@ jobs:
           components: rustfmt, clippy, llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
-      # lmkit-studio has its own job below (it needs webkit deps on Linux);
+      # lmkit-studio has its own job below (it needs Linux graphics deps);
       # the main job stays core+cli.
       - run: cargo clippy --all-targets --workspace --exclude lmkit-studio -- -D warnings
       - run: cargo test --workspace --exclude lmkit-studio
@@ -83,75 +83,16 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - name: Install Linux WebKit deps
+      - name: Install Linux graphics deps
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      - name: Frontend
-        working-directory: crates/studio
-        run: |
-          npm ci
-          npm run build
-          npm test
-          npm run check
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libfontconfig-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev xvfb
       - run: cargo clippy -p lmkit-studio --all-targets -- -D warnings
-      - run: cargo test -p lmkit-studio
-
-  # Headless e2e: the BUILT frontend (web/dist via vite preview) in real
-  # Chromium against the mock Tauri bridge (crates/studio/e2e) — the app
-  # logic is real, only the Tauri boundary is mocked. The README screenshots
-  # (docs/screenshots) are produced by e2e/capture.mjs and committed by hand;
-  # they are not regenerated here.
-  e2e:
-    name: E2E (Playwright, Chromium)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      # The browser download is ~150MB; cache it keyed by the lockfile so a
-      # dependency bump re-downloads and everything else reuses.
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('crates/studio/package-lock.json') }}
-      - name: Build frontend, install Chromium, run specs
-        working-directory: crates/studio
-        run: |
-          npm ci
-          npm run build
-          npx playwright install --with-deps chromium
-          npm run e2e
-      # !cancelled() so a failing run still uploads its junit report.
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: junit-e2e
-          path: crates/studio/e2e/results/junit.xml
-          if-no-files-found: ignore
-      # Convert the e2e junit to Allure results so the reports.yml pages job
-      # (downloads allure-results-* with merge-multiple) publishes the e2e
-      # suite next to the unit + mutation results. !cancelled() like above: a
-      # failing e2e run still reaches the report — that is where humans see
-      # why. Playwright's junit shape is plain JUnit XML; the converter handles
-      # it as-is (verified against the produced junit.xml).
-      - name: Convert e2e JUnit to Allure
-        if: ${{ !cancelled() }}
-        working-directory: crates/studio
-        run: node ../../scripts/quality/junit_to_allure.mjs e2e/results/junit.xml allure-results-e2e
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: allure-results-e2e
-          path: crates/studio/allure-results-e2e
-          if-no-files-found: ignore
+      - name: Test
+        if: matrix.os != 'ubuntu-latest'
+        run: cargo test -p lmkit-studio
+      - name: Test (Linux, headless)
+        if: matrix.os == 'ubuntu-latest'
+        run: xvfb-run -a cargo test -p lmkit-studio
 
   # RetroBoard pattern (their checks.yml "workflows" job): lint every workflow
   # in the repo. actionlint has no rolling major tag (only v1.x.y), so it is

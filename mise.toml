@@ -1,6 +1,7 @@
 # Dev environment: `mise trust && mise install && mise run setup`.
-# Everything the project needs — toolchain, the litert-lm venv, and the
-# coverage tool — installs through mise on macOS, Linux, and Windows.
+# Everything the project needs — toolchain, the litert-lm venv, the coverage
+# tool and Node for the report converters — installs through mise on macOS,
+# Linux, and Windows.
 
 [tools]
 rust = "stable"
@@ -48,22 +49,15 @@ run = "cargo fmt"
 [tasks.clippy]
 description = "Lint (warnings are errors)"
 run = "cargo clippy --all-targets -- -D warnings"
-depends = ["studio-frontend"]
 
 [tasks.test]
 description = "Run the tests"
 run = "cargo test"
-depends = ["studio-frontend"]
 
 [tasks.coverage]
 description = "Coverage gate: 100% functions, 0 uncovered lines (see README)"
 run = "cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-uncovered-lines 0 --ignore-filename-regex test_io"
-depends = ["studio-frontend"]
 
 [tasks.studio]
-description = "Run the LMKit Studio desktop app in dev mode"
-run = "cd crates/studio && npm run tauri dev"
-
-[tasks.studio-frontend]
-description = "Build the studio frontend once (required by generate_context!)"
-run = "cd crates/studio && npm ci && npm run build"
+description = "Run the LMKit Studio desktop app"
+run = "cargo run -p lmkit-studio"

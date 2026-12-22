@@ -53,10 +53,9 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       # -p lmkit-cli: build ONLY the CLI (plus its lmkit-core dep). The bare
-      # workspace build also compiles lmkit-studio (tauri), whose glib-sys
-      # build needs the WebKit/GLib system packages this job does not install
-      # (only studio-bundle does) — it died on a glib-sys build error on the
-      # first release run. The CLI binary is all this job stages.
+      # workspace build also compiles lmkit-studio, whose Linux graphics
+      # dependencies this job does not install (only studio-bundle does).
+      # The CLI binary is all this job stages.
       - run: cargo build --release --target ${{ matrix.target }} -p lmkit-cli
       - name: Stage binary
         shell: bash
@@ -89,9 +88,6 @@ jobs:
     # drops peak macOS concurrency to 2 (build phase, then studio phase),
     # fitting the pool's supply while keeping EVERY release asset.
     needs: [build]
-    # The tauri bundler's rpm step has a history of pathologically slow
-    # compression on GH runners (tauri#11478, tauri#15698); fail loudly
-    # instead of running for hours if that regresses.
     timeout-minutes: 120
     permissions:
       contents: read
@@ -120,64 +116,57 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      # zizmor: ignore[cache-poisoning] — tag pushes only (maintainer-created
-      # tags) and setup-node has no cache: input, so nothing persists between
-      # runs to poison; npm ci fetches fresh.
-      - uses: actions/setup-node@v7 # zizmor: ignore[cache-poisoning]
-        with:
-          node-version: 22
-      - name: Install frontend deps
-        working-directory: crates/studio
-        run: npm ci
-      - name: Install Linux WebKit deps
+      - name: Install Linux graphics deps
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      # beforeBuildCommand runs the vite build; targets "all" -> platform
-      # default bundle formats.
-      - name: Build bundles
-        working-directory: crates/studio
-        run: npx tauri build --target ${{ matrix.target }}
-      - name: Stage bundles
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libfontconfig-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev
+      - name: Build studio
+        run: cargo build --release --target ${{ matrix.target }} -p lmkit-studio
+      - name: Stage bundle
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          # Workspace-root target dir: lmkit-studio is a workspace member, so
-          # cargo/tauri (run from crates/studio) writes to the SHARED workspace
-          # target/ — not crates/studio/target/. Searching the latter found
-          # nothing and failed blind for both the linux .deb and the macos .dmg.
-          target_dir="target/${{ matrix.target }}/release"
-          # Locate each bundle wherever tauri placed it — the bundle/ layout
-          # has shifted across tauri versions and targets, and a hardcoded
-          # bundle/dmg/*.dmg once failed blind (no dmg at the expected path,
-          # no clue what tauri actually produced). stage() finds the artifact
-          # by name under the whole target dir and, if it is absent, fails
-          # with a directory listing so the log shows the real output.
-          stage() {
-            local f
-            f=$(find "$target_dir" -type f -name "$1" -print -quit 2>/dev/null || true)
-            if [ -z "$f" ]; then
-              echo "::error::no $1 found under $target_dir" >&2
-              find "$target_dir" -maxdepth 3 2>/dev/null | head -40 >&2
-              exit 1
-            fi
-            cp "$f" "dist/lmkit-studio-${{ matrix.target }}$2"
-          }
-          case "${{ matrix.target }}" in
+          target="${{ matrix.target }}"
+          case "$target" in
             *apple-darwin*)
-              # dmg only — the .app dir stays behind.
-              stage "*.dmg" ".dmg"
-              ;;
-            *windows*)
-              stage "*.msi" ".msi"
-              stage "*setup*.exe" "-setup.exe"
+              # Assemble a minimal .app bundle from the release binary and the
+              # committed icon, ad-hoc sign it, and tar it so executable bits
+              # survive download.
+              app="dist/LMKit Studio.app"
+              rm -rf "$app"
+              mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+              cp "target/$target/release/lmkit-studio" "$app/Contents/MacOS/lmkit-studio"
+              cp crates/studio/icons/icon.icns "$app/Contents/Resources/icon.icns"
+              version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/studio/Cargo.toml | head -1)
+              cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>LMKit Studio</string>
+            <key>CFBundleDisplayName</key><string>LMKit Studio</string>
+            <key>CFBundleIdentifier</key><string>com.maoudia.lmkit.studio</string>
+            <key>CFBundleExecutable</key><string>lmkit-studio</string>
+            <key>CFBundleIconFile</key><string>icon.icns</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${version}</string>
+            <key>CFBundleVersion</key><string>${version}</string>
+            <key>LSMinimumSystemVersion</key><string>13.0</string>
+          </dict>
+          </plist>
+          EOF
+              codesign --force --deep --sign - "$app"
+              tar -czf "dist/lmkit-studio-$target.tar.gz" -C dist "LMKit Studio.app"
+              rm -rf "$app"
               ;;
             *linux*)
-              stage "*.deb" ".deb"
-              stage "*.AppImage" ".AppImage"
+              tar -czf "dist/lmkit-studio-$target.tar.gz" -C "target/$target/release" lmkit-studio
+              ;;
+            *windows*)
+              powershell.exe -NoProfile -Command "Compress-Archive -Force -Path 'target/$target/release/lmkit-studio.exe' -DestinationPath 'dist/lmkit-studio-$target.zip'"
               ;;
             *)
-              echo "unsupported target: ${{ matrix.target }}" >&2
+              echo "unsupported target: $target" >&2
               exit 1
               ;;
           esac
@@ -209,19 +198,7 @@ jobs:
           # On a tag push github.ref IS the tag; a dispatch carries it in the input.
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
-      # zizmor: ignore[cache-poisoning] — tag pushes only (maintainer-created
-      # tags) and setup-node has no cache: input, so nothing persists between
-      # runs to poison; npm ci fetches fresh.
-      - uses: actions/setup-node@v7 # zizmor: ignore[cache-poisoning]
-        with:
-          node-version: 22
-      # The manifest sources the working tree; the embedded frontend must
-      # exist before flatpak-builder copies it (see the manifest comment).
-      - name: Frontend
-        working-directory: crates/studio
-        run: |
-          npm ci
-          npm run build
+      # The manifest builds the Rust/GPUI app straight from the working tree.
       - name: Ensure flatpak tooling
         run: |
           if ! command -v flatpak >/dev/null 2>&1 || ! command -v flatpak-builder >/dev/null 2>&1; then
