@@ -35,22 +35,6 @@ pub struct ModelCmds {
 }
 
 impl ModelCmds {
-    /// Live instance from the real environment — the same home resolution
-    /// as `ServerCmds::live`, so every view agrees on the binary chain.
-    pub fn live() -> Result<Self, String> {
-        let cwd = std::env::current_dir().unwrap_or_default();
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| cwd.clone());
-        Ok(Self {
-            state_dir: supervisor::state_dir()?,
-            bin_env: std::env::var("LITERT_LM_BIN").ok(),
-            home,
-            cwd,
-        })
-    }
-
     /// Resolve the binary via the detailed chain (the config `binary` key
     /// included) and run `litert-lm <args>`, capturing stdout. A non-zero
     /// exit surfaces the code and the trimmed stderr.

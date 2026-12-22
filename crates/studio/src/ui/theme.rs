@@ -14,6 +14,13 @@ pub enum Mode {
 }
 
 static MODE: AtomicU8 = AtomicU8::new(0);
+/// Tests that change the process-wide mode take turns.
+#[cfg(test)]
+pub(crate) fn mode_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 const MODE_FILE: &str = "theme";
 
 pub fn mode() -> Mode {
@@ -135,9 +142,38 @@ mod tests {
 
     #[test]
     fn unknown_saved_mode_follows_system() {
+        let _guard = mode_lock();
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(MODE_FILE), "purple").unwrap();
         load_mode(dir.path());
         assert_eq!(mode(), Mode::System);
+    }
+
+    #[gpui::test]
+    fn each_mode_is_applied_saved_and_read_back(cx: &mut gpui::TestAppContext) {
+        let _guard = mode_lock();
+        let dir = tempfile::tempdir().unwrap();
+        for (mode_set, saved, is_dark) in [
+            (Mode::Light, "light", false),
+            (Mode::Dark, "dark", true),
+            // The test window reports a light appearance.
+            (Mode::System, "system", false),
+        ] {
+            cx.update(|cx| {
+                set_mode(mode_set, Some(dir.path()), cx);
+                assert_eq!(dark(cx), is_dark);
+                assert_eq!(fg(cx), Theme::palette(is_dark).fg);
+            });
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join(MODE_FILE)).unwrap(),
+                saved
+            );
+            store(Mode::System);
+            load_mode(dir.path());
+            assert_eq!(mode(), mode_set);
+        }
+        cx.update(|cx| set_mode(Mode::Light, None, cx));
+        assert_eq!(mode(), Mode::Light);
+        store(Mode::System);
     }
 }

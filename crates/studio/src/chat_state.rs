@@ -134,6 +134,42 @@ pub fn reduce(mut state: ChatState, event: &ChatEvent) -> ChatState {
 mod tests {
     use super::*;
 
+    #[test]
+    fn history_carries_files_that_still_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("n.txt");
+        std::fs::write(&file, "x").unwrap();
+        let mut state = ChatState::new();
+        let files = vec![
+            Attachment::new(file),
+            Attachment::new(dir.path().join("moved.txt")),
+            Attachment::new(dir.path().join("moved.png")),
+        ];
+        state.start_turn(1, "hi".into(), files);
+        let history = state.history();
+        assert_eq!(history[0].parts.len(), 1);
+        assert_eq!(history[0].content, "hi");
+    }
+
+    #[test]
+    fn usage_lands_on_the_reply_or_makes_an_empty_one() {
+        let record = crate::stats::Record::default();
+        let mut state = ChatState::new();
+        state.start_turn(1, "hi".into(), Vec::new());
+        let usage = ChatEvent::Usage {
+            turn: 1,
+            record: record.clone(),
+        };
+        let state = reduce(state, &usage);
+        assert_eq!(state.msgs.len(), 2);
+        assert_eq!(
+            (state.msgs[1].content.as_str(), &state.msgs[1].usage),
+            ("", &Some(record))
+        );
+        let state = reduce(state, &usage);
+        assert_eq!(state.msgs.len(), 2);
+    }
+
     fn base() -> ChatState {
         ChatState {
             msgs: vec![

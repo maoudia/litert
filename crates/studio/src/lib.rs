@@ -56,25 +56,17 @@ pub struct ServerCmds {
     pub cwd: PathBuf,
 }
 
-impl ServerCmds {
-    /// Live instance from the real environment: HOME else USERPROFILE else
-    /// cwd (same home resolution as `supervisor::state_dir`, so the state
-    /// dir and the binary resolution chain agree); `LMKIT_STATE_DIR`
-    /// respected via lmkit_core.
-    pub fn live() -> Result<Self, String> {
-        let cwd = std::env::current_dir().unwrap_or_default();
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-            .unwrap_or_else(|| cwd.clone());
-        Ok(Self {
-            state_dir: supervisor::state_dir()?,
-            bin_env: std::env::var("LITERT_LM_BIN").ok(),
-            home,
-            cwd,
-        })
-    }
+/// `HOME`, else `USERPROFILE`, else the working directory.
+pub(crate) fn home_dir(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    cwd: &std::path::Path,
+) -> PathBuf {
+    var("HOME")
+        .or_else(|| var("USERPROFILE"))
+        .map_or_else(|| cwd.to_path_buf(), PathBuf::from)
+}
 
+impl ServerCmds {
     /// Config + binary resolution in one pass — (binary, source, host,
     /// port), config fallbacks applied — so `status` and `start` cannot
     /// disagree about what the server will run.
@@ -142,5 +134,40 @@ impl ServerCmds {
         let all: Vec<&str> = text.lines().collect();
         let start = all.len().saturating_sub(lines);
         Ok(all[start..].join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_falls_back_to_the_profile_then_the_working_directory() {
+        let home = |set: &'static [(&str, &str)]| {
+            home_dir(
+                |name| set.iter().find(|(n, _)| *n == name).map(|(_, v)| v.into()),
+                std::path::Path::new("/cwd"),
+            )
+        };
+        assert_eq!(
+            home(&[("HOME", "/h"), ("USERPROFILE", "/u")]),
+            PathBuf::from("/h")
+        );
+        assert_eq!(home(&[("USERPROFILE", "/u")]), PathBuf::from("/u"));
+        assert_eq!(home(&[]), PathBuf::from("/cwd"));
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_read_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(supervisor::log_file(dir.path())).unwrap();
+        let cmds = ServerCmds {
+            state_dir: dir.path().to_path_buf(),
+            bin_env: None,
+            home: dir.path().to_path_buf(),
+            cwd: dir.path().to_path_buf(),
+        };
+        let err = cmds.logs_tail(1).unwrap_err();
+        assert!(err.starts_with("cannot read "), "{err}");
     }
 }

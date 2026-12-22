@@ -54,7 +54,7 @@ One line per item; check it off as you go.
   Bad: the server stays stopped.
 - [ ] The log tail refreshes (button and live follow every second). Bad:
   stale logs after a refresh.
-- [ ] Type a filter in the log box and switch levels ALL/INFO/WARN/ERROR.
+- [ ] Type a filter in the log box and switch the minimum level TRACE/DEBUG/INFO/WARN/ERROR (each shows that level and above; TRACE includes the status polling).
   Bad: filter not applied, case-sensitive match, or wrong lines hidden.
 - [ ] Scroll the log up while new lines arrive: auto-follow stops; scroll
   back to the bottom and it resumes.

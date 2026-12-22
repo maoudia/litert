@@ -51,10 +51,8 @@ fn used_memory(vm_stat: &str) -> Option<u64> {
 /// The first `"key"=number` in `ioreg` output.
 fn ioreg_number(ioreg: &str, key: &str) -> Option<u64> {
     let rest = ioreg.split_once(&format!("\"{key}\"="))?.1;
-    rest.split(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 /// `ps` gives one percentage per process, where 100 is one core.
@@ -65,6 +63,28 @@ fn cpu_percent(ps: &str, cores: usize) -> u64 {
         .sum();
     (total / cores.max(1) as f64).round().min(100.) as u64
 }
+
+#[cfg(target_os = "macos")]
+fn host(r: &mut Readings) {
+    r.ram_total = output("sysctl", &["-n", "hw.memsize"]).and_then(|s| s.trim().parse().ok());
+    r.ram_used = output("vm_stat", &[]).and_then(|s| used_memory(&s));
+    let gpu = output("ioreg", &["-r", "-d", "1", "-c", "IOAccelerator"]).unwrap_or_default();
+    r.gpu_percent = ioreg_number(&gpu, "Device Utilization %");
+    r.gpu_bytes = ioreg_number(&gpu, "In use system memory");
+    r.cpu_percent = output("ps", &["-A", "-o", "%cpu="]).map(|s| {
+        cpu_percent(
+            &s,
+            std::thread::available_parallelism().map_or(1, |n| n.get()),
+        )
+    });
+    r.milliwatts = output("ioreg", &["-rw0", "-c", "AppleSmartBattery"])
+        .and_then(|s| ioreg_number(&s, "SystemLoad"))
+        .filter(|mw| *mw > 0);
+}
+
+// The other platforms have no unprivileged source for these yet.
+#[cfg(not(target_os = "macos"))]
+fn host(_: &mut Readings) {}
 
 pub fn read(pid: Option<u32>) -> Readings {
     let mut r = Readings::default();
@@ -77,23 +97,7 @@ pub fn read(pid: Option<u32>) -> Readings {
             .map(|k| k * 1024);
         r.uptime = parts.next().map(String::from);
     }
-    if cfg!(target_os = "macos") {
-        r.ram_total = output("sysctl", &["-n", "hw.memsize"]).and_then(|s| s.trim().parse().ok());
-        r.ram_used = output("vm_stat", &[]).and_then(|s| used_memory(&s));
-        if let Some(gpu) = output("ioreg", &["-r", "-d", "1", "-c", "IOAccelerator"]) {
-            r.gpu_percent = ioreg_number(&gpu, "Device Utilization %");
-            r.gpu_bytes = ioreg_number(&gpu, "In use system memory");
-        }
-        r.cpu_percent = output("ps", &["-A", "-o", "%cpu="]).map(|s| {
-            cpu_percent(
-                &s,
-                std::thread::available_parallelism().map_or(1, |n| n.get()),
-            )
-        });
-        r.milliwatts = output("ioreg", &["-rw0", "-c", "AppleSmartBattery"])
-            .and_then(|s| ioreg_number(&s, "SystemLoad"))
-            .filter(|mw| *mw > 0);
-    }
+    host(&mut r);
     r
 }
 
@@ -125,5 +129,42 @@ mod tests {
         );
         assert_eq!(cpu_percent(" 150.0\n  50.0\n", 4), 50);
         assert_eq!(gigabytes(3 << 30), "3.0 GB");
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use super::*;
+
+    #[test]
+    fn a_live_process_and_the_host_are_read() {
+        let r = read(Some(std::process::id()));
+        #[cfg(unix)]
+        {
+            assert!(r.server_bytes.unwrap() > 1 << 20);
+            assert!(r.uptime.unwrap().contains(':'));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(r.ram_used.unwrap() < r.ram_total.unwrap());
+            assert!(r.cpu_percent.unwrap() <= 100);
+        }
+        assert_eq!(read(None).server_bytes, None);
+        assert_eq!(output("false", &[]), None);
+    }
+
+    #[test]
+    fn sizes_switch_unit_at_one_gigabyte() {
+        assert_eq!(gigabytes(512 << 20), "512 MB");
+        assert_eq!(gigabytes(1 << 30), "1.0 GB");
+    }
+
+    #[test]
+    fn unreadable_reports_give_nothing() {
+        assert_eq!(used_memory("page size of x bytes"), None);
+        assert_eq!(used_memory("page size of "), None);
+        assert_eq!(used_memory("page size of 4096 bytes"), None);
+        assert_eq!(ioreg_number("{}", "SystemLoad"), None);
+        assert_eq!(cpu_percent("900\nnot a number\n", 0), 100);
     }
 }

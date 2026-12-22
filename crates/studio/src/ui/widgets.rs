@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use gpui::{
-    App, AssetSource, ClickEvent, Div, FontWeight, Hsla, SharedString, Svg, Window, div,
+    App, AssetSource, ClickEvent, Div, FontWeight, Hsla, SharedString, Stateful, Svg, Window, div,
     prelude::*, px, svg,
 };
 
@@ -180,13 +180,27 @@ pub fn button(
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let (id, label, on_click) = (id.into(), label.into(), Box::new(on_click));
+    build_button(id, icon_name, label, kind, disabled, theme, on_click)
+}
+
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// `button` without the generics, so there is one copy of it.
+fn build_button(
+    id: SharedString,
+    icon_name: Option<&'static str>,
+    label: SharedString,
+    kind: Kind,
+    disabled: bool,
+    theme: &Theme,
+    on_click: OnClick,
+) -> Stateful<Div> {
     let (bg, fg, border) = match kind {
         Kind::Primary => (theme.accent, theme.on_accent, theme.accent),
         Kind::Plain => (theme.card, theme.fg, theme.border),
         Kind::Danger => (theme.danger_bg, theme.danger, theme.danger_bg),
     };
-    let label: SharedString = label.into();
-    let id: SharedString = id.into();
     let selector = id.to_string();
     div()
         .id(id)
@@ -321,5 +335,13 @@ mod tests {
             assert!(bytes.starts_with(b"<svg"));
         }
         assert!(Assets.load("nope").unwrap().is_none());
+        assert!(
+            Assets
+                .load(APP_ICON)
+                .unwrap()
+                .unwrap()
+                .starts_with(b"\x89PNG")
+        );
+        assert_eq!(Assets.list("").unwrap().len(), ICONS.len());
     }
 }

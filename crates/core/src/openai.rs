@@ -424,6 +424,46 @@ pub fn passthrough_capture(bin: &str, args: &[&str]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_is_asked_for_only_when_chosen() {
+        for (thinking, effort) in [(Some(true), "high"), (Some(false), "none")] {
+            let (port, handle) = spawn_sse_server(&["ok"]);
+            let extras = Extras {
+                parts: Vec::new(),
+                thinking,
+            };
+            let mut out = Collector::default();
+            chat_stream_with_history(
+                "127.0.0.1",
+                port,
+                "m",
+                &[],
+                "q",
+                None,
+                None,
+                &extras,
+                &mut out,
+            )
+            .unwrap();
+            let request: String = handle.join().unwrap().split_whitespace().collect();
+            assert!(
+                request.contains(&format!(r#""reasoning_effort":"{effort}""#)),
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
+    fn attachments_follow_the_text_as_content_parts() {
+        let part = serde_json::json!({"type": "image_url"});
+        let content = |parts: &[Value]| serde_json::to_value(Content::new("hi", parts)).unwrap();
+        assert_eq!(content(&[]), serde_json::json!("hi"));
+        assert_eq!(
+            content(std::slice::from_ref(&part)),
+            serde_json::json!([{"type": "text", "text": "hi"}, part])
+        );
+    }
     use crate::test_io::{FailingReader, FailingWriter, spawn_json_server};
 
     #[test]

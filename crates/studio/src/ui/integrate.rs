@@ -8,13 +8,15 @@ use crate::ui::theme::Theme;
 use crate::ui::widgets::{self, Kind};
 
 pub struct IntegrateView {
+    cmds: Result<ServerCmds, String>,
     copied: Option<&'static str>,
     error: Option<String>,
 }
 
 impl IntegrateView {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cmds: Result<ServerCmds, String>) -> Self {
         Self {
+            cmds,
             copied: None,
             error: None,
         }
@@ -98,7 +100,7 @@ impl IntegrateView {
 impl gpui::Render for IntegrateView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::new(cx);
-        let target = ServerCmds::live().and_then(|cmds| {
+        let target = self.cmds.clone().and_then(|cmds| {
             let status = cmds.status()?;
             Ok((
                 format!(
@@ -153,5 +155,51 @@ impl gpui::Render for IntegrateView {
             &theme,
         ))
         .children(cards)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ui_tests {
+    use super::*;
+    use crate::ui::testing::*;
+
+    #[gpui::test]
+    fn copy_each_command_once_a_model_is_loaded(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let state = sandbox.state();
+        let cmds = sandbox.env.server_cmds();
+        let (view, cx) = cx.add_window_view(|_, _| IntegrateView::new(cmds));
+        roomy(cx);
+        assert!(!shown(cx, "copy-OpenCode"), "nothing to name yet");
+        cx.update(|_, cx| crate::ui::set_active_model(Some("alpha,cpu".into()), &state, cx));
+        cx.run_until_parked();
+
+        let tools: Vec<Integration> = integrations::all("u", "alpha", &state)
+            .into_iter()
+            .filter(|t| t.command.is_some())
+            .collect();
+        for tool in &tools {
+            click(cx, format!("copy-{}", tool.name));
+            let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+            assert!(!copied.is_empty());
+            assert_eq!(view.read_with(cx, |v, _| v.copied), Some(tool.name));
+        }
+        // OpenCode also needs its config file.
+        let config = std::fs::read_to_string(state.join("opencode.json")).unwrap();
+        assert!(config.contains("alpha,cpu"));
+
+        std::fs::remove_file(state.join("opencode.json")).unwrap();
+        std::fs::create_dir(state.join("opencode.json")).unwrap();
+        click(cx, "copy-OpenCode");
+        assert!(view.read_with(cx, |v, _| {
+            v.error.as_ref().unwrap().contains("cannot write")
+        }));
+    }
+
+    #[gpui::test]
+    fn an_unreadable_setup_shows_why(cx: &mut gpui::TestAppContext) {
+        let (_view, cx) = cx.add_window_view(|_, _| IntegrateView::new(Err("no state".into())));
+        roomy(cx);
+        assert!(!shown(cx, "copy-OpenCode"));
     }
 }

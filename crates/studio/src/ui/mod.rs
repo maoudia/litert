@@ -9,24 +9,30 @@ pub mod models;
 pub mod server;
 pub mod settings;
 pub mod system;
+#[cfg(all(test, unix))]
+pub(crate) mod testing;
 pub mod text_input;
 pub mod theme;
 pub mod widgets;
 
 use std::fs::{File, OpenOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, FontWeight, Global, KeyBinding, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
+    App, AsyncApp, Bounds, Context, Entity, FocusHandle, FontWeight, Global, KeyBinding,
+    TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions, actions, div, point,
+    prelude::*, px, size,
 };
 
+use crate::chat::ChatCmds;
 use crate::ui::chat::ChatView;
 use crate::ui::discover::DiscoverView;
 use crate::ui::integrate::IntegrateView;
 use crate::ui::models::ModelsView;
 use crate::ui::server::{Page, ServerView};
 use crate::ui::settings::SettingsView;
+use crate::{ModelCmds, ServerCmds, catalog};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -94,7 +100,63 @@ pub fn acquire(dir: &Path) -> Option<File> {
     Some(file)
 }
 
+/// Everything the views read from the process environment, resolved once so
+/// tests can point the whole app at temporary directories and local servers.
+#[derive(Clone)]
+pub struct Env {
+    pub state_dir: Result<PathBuf, String>,
+    pub bin_env: Option<String>,
+    pub model_env: Option<String>,
+    pub home: PathBuf,
+    pub cwd: PathBuf,
+    /// Base URL of the model catalog.
+    pub catalog_api: String,
+    /// Where the CLI keeps partial downloads.
+    pub cli_base: Option<PathBuf>,
+}
+
+impl Env {
+    pub fn live() -> Self {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        Self {
+            state_dir: lmkit_core::supervisor::state_dir(),
+            bin_env: std::env::var("LITERT_LM_BIN").ok(),
+            model_env: std::env::var("LITERT_LM_MODEL").ok(),
+            home: crate::home_dir(|name| std::env::var_os(name), &cwd),
+            cwd,
+            catalog_api: catalog::API.into(),
+            cli_base: catalog::cli_base(),
+        }
+    }
+
+    pub fn server_cmds(&self) -> Result<ServerCmds, String> {
+        Ok(ServerCmds {
+            state_dir: self.state_dir.clone()?,
+            bin_env: self.bin_env.clone(),
+            home: self.home.clone(),
+            cwd: self.cwd.clone(),
+        })
+    }
+
+    pub fn model_cmds(&self) -> Result<ModelCmds, String> {
+        Ok(ModelCmds {
+            state_dir: self.state_dir.clone()?,
+            bin_env: self.bin_env.clone(),
+            home: self.home.clone(),
+            cwd: self.cwd.clone(),
+        })
+    }
+
+    pub fn chat_cmds(&self) -> Result<ChatCmds, String> {
+        Ok(ChatCmds {
+            state_dir: self.state_dir.clone()?,
+            env_model: self.model_env.clone(),
+        })
+    }
+}
+
 pub struct Shell {
+    env: Env,
     pub tab: Tab,
     pub server: Entity<ServerView>,
     pub chat: Entity<ChatView>,
@@ -107,19 +169,20 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let models = cx.new(ModelsView::new);
-        let chat = cx.new(ChatView::new);
+    pub fn new(env: Env, cx: &mut Context<Self>) -> Self {
+        let models = cx.new(|cx| ModelsView::from_cmds(env.model_cmds(), cx));
+        let chat = cx.new(|cx| ChatView::with_cmds(env.chat_cmds(), cx));
         chat.update(cx, |chat, cx| chat.attach_library(models.clone(), cx));
         cx.observe(&models, |_, _, cx| cx.notify()).detach();
         Self {
             tab: Tab::Server,
-            server: cx.new(ServerView::new),
+            server: cx.new(|cx| ServerView::build(env.server_cmds(), cx)),
             chat,
             models,
-            discover: cx.new(DiscoverView::new),
-            integrate: cx.new(IntegrateView::new),
-            settings: cx.new(SettingsView::new),
+            discover: cx.new(|cx| DiscoverView::new(env.clone(), cx)),
+            integrate: cx.new(|_| IntegrateView::new(env.server_cmds())),
+            settings: cx.new(|cx| SettingsView::from_state_dir(env.state_dir.clone(), cx)),
+            env,
             focus: cx.focus_handle(),
             polling: false,
         }
@@ -155,8 +218,8 @@ impl Shell {
     /// window exists, never in headless tests).
     pub fn start_polling(&mut self, cx: &mut Context<Self>) {
         self.polling = true;
-        if let Ok(dir) = lmkit_core::supervisor::state_dir() {
-            cx.set_global(ActiveModel(crate::engine::read_active(&dir)));
+        if let Ok(dir) = &self.env.state_dir {
+            cx.set_global(ActiveModel(crate::engine::read_active(dir)));
         }
         self.server.update(cx, |server, cx| {
             server.refresh(cx);
@@ -298,8 +361,8 @@ impl Shell {
                             "",
                             theme::mode() == mode,
                             theme,
-                            cx.listener(move |_, _: &gpui::ClickEvent, _w, cx| {
-                                let dir = lmkit_core::supervisor::state_dir().ok();
+                            cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                                let dir = this.env.state_dir.clone().ok();
                                 theme::set_mode(mode, dir.as_deref(), cx);
                                 cx.notify();
                             }),
@@ -393,10 +456,93 @@ macro_rules! secondary {
     };
 }
 
+/// Every shortcut of the app; the `TextInput` ones apply inside a field.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        secondary!("1", Tab1, None),
+        secondary!("2", Tab2, None),
+        secondary!("3", Tab3, None),
+        secondary!("4", Tab4, None),
+        secondary!("5", Tab5, None),
+        secondary!("n", NewChat, None),
+        secondary!("k", FocusInput, None),
+        KeyBinding::new("escape", CancelChat, None),
+        KeyBinding::new("left", PrevTab, None),
+        KeyBinding::new("right", NextTab, None),
+        KeyBinding::new("home", FirstTab, None),
+        KeyBinding::new("end", LastTab, None),
+        KeyBinding::new("enter", text_input::Send, Some("TextInput")),
+        KeyBinding::new("shift-enter", text_input::InsertNewline, Some("TextInput")),
+        KeyBinding::new("backspace", text_input::Backspace, Some("TextInput")),
+        KeyBinding::new("delete", text_input::Delete, Some("TextInput")),
+        KeyBinding::new("left", text_input::Left, Some("TextInput")),
+        KeyBinding::new("right", text_input::Right, Some("TextInput")),
+        KeyBinding::new("shift-left", text_input::SelectLeft, Some("TextInput")),
+        KeyBinding::new("shift-right", text_input::SelectRight, Some("TextInput")),
+        secondary!("a", text_input::SelectAll, Some("TextInput")),
+        secondary!("v", text_input::Paste, Some("TextInput")),
+        secondary!("c", text_input::Copy, Some("TextInput")),
+        secondary!("x", text_input::Cut, Some("TextInput")),
+        KeyBinding::new("home", text_input::Home, Some("TextInput")),
+        KeyBinding::new("end", text_input::End, Some("TextInput")),
+    ]
+}
+
+/// Bind the shortcuts, open the window and start polling; quit after
+/// `quit_after` when one is given.
+pub fn launch(env: Env, quit_after: Option<Duration>, cx: &mut App) {
+    cx.bind_keys(key_bindings());
+    let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("LMKit Studio".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(14.), px(14.))),
+        }),
+        window_min_size: Some(size(px(820.), px(560.))),
+        ..Default::default()
+    };
+    let opening = cx.open_window(options, |window, cx| {
+        window
+            .observe_window_appearance(|window, _| window.refresh())
+            .detach();
+        cx.new(|cx| Shell::new(env, cx))
+    });
+    cx.spawn(async move |cx| started(opening.await.map_err(Into::into), cx))
+        .detach();
+    cx.activate(true);
+    let Some(after) = quit_after else { return };
+    let timer = cx.background_executor().timer(after);
+    cx.spawn(async move |cx| {
+        timer.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// Start polling in the new window, or say why there is none.
+fn started(
+    window: Result<WindowHandle<Shell>, Box<dyn std::error::Error + Send + Sync>>,
+    cx: &mut AsyncApp,
+) {
+    match window {
+        Ok(window) => {
+            let _ = window.update(cx, |shell, window, cx| {
+                shell.start_polling(cx);
+                window.focus(&shell.focus, cx);
+            });
+        }
+        Err(e) => eprintln!("lmkit-studio: cannot open a window: {e}"),
+    }
+}
+
 /// Run the desktop app. A second launch exits quietly when the lock is held.
+/// `LMKIT_STUDIO_QUIT_MS` closes it again after that long (launch smoke test).
 pub fn run() {
-    let dir = match lmkit_core::supervisor::state_dir() {
-        Ok(dir) => dir,
+    let env = Env::live();
+    let dir = match &env.state_dir {
+        Ok(dir) => dir.clone(),
         Err(e) => {
             eprintln!("lmkit-studio: {e}");
             return;
@@ -407,117 +553,18 @@ pub fn run() {
         return;
     };
     theme::load_mode(&dir);
+    let quit_after = std::env::var("LMKIT_STUDIO_QUIT_MS")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+        .map(Duration::from_millis);
     gpui_platform::application()
         .with_assets(widgets::Assets)
-        .run(|cx: &mut App| {
-            cx.bind_keys([
-                secondary!("1", Tab1, None),
-                secondary!("2", Tab2, None),
-                secondary!("3", Tab3, None),
-                secondary!("4", Tab4, None),
-                secondary!("5", Tab5, None),
-                secondary!("n", NewChat, None),
-                secondary!("k", FocusInput, None),
-                KeyBinding::new("escape", CancelChat, None),
-                KeyBinding::new("left", PrevTab, None),
-                KeyBinding::new("right", NextTab, None),
-                KeyBinding::new("home", FirstTab, None),
-                KeyBinding::new("end", LastTab, None),
-                KeyBinding::new("enter", text_input::Send, Some("TextInput")),
-                KeyBinding::new("shift-enter", text_input::InsertNewline, Some("TextInput")),
-                KeyBinding::new("backspace", text_input::Backspace, Some("TextInput")),
-                KeyBinding::new("delete", text_input::Delete, Some("TextInput")),
-                KeyBinding::new("left", text_input::Left, Some("TextInput")),
-                KeyBinding::new("right", text_input::Right, Some("TextInput")),
-                KeyBinding::new("shift-left", text_input::SelectLeft, Some("TextInput")),
-                KeyBinding::new("shift-right", text_input::SelectRight, Some("TextInput")),
-                secondary!("a", text_input::SelectAll, Some("TextInput")),
-                secondary!("v", text_input::Paste, Some("TextInput")),
-                secondary!("c", text_input::Copy, Some("TextInput")),
-                secondary!("x", text_input::Cut, Some("TextInput")),
-                KeyBinding::new("home", text_input::Home, Some("TextInput")),
-                KeyBinding::new("end", text_input::End, Some("TextInput")),
-            ]);
-            let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
-            let opening = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("LMKit Studio".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(14.), px(14.))),
-                    }),
-                    window_min_size: Some(size(px(820.), px(560.))),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    window
-                        .observe_window_appearance(|window, _| window.refresh())
-                        .detach();
-                    cx.new(Shell::new)
-                },
-            );
-            cx.spawn(async move |cx| {
-                if let Ok(window) = opening.await {
-                    let _ = cx.update(|cx| {
-                        window.update(cx, |shell, window, cx| {
-                            shell.start_polling(cx);
-                            window.focus(&shell.focus, cx);
-                        })
-                    });
-                }
-            })
-            .detach();
-            cx.activate(true);
-        });
+        .run(move |cx: &mut App| launch(env, quit_after, cx));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[gpui::test]
-    async fn clicking_the_sidebar_and_composer(cx: &mut gpui::TestAppContext) {
-        let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(cx));
-        cx.run_until_parked();
-        // Pages that start no process and no request.
-        for (selector, tab) in [
-            ("nav-Chat", Tab::Chat),
-            ("nav-Integrations", Tab::Integrations),
-            ("nav-Settings", Tab::Settings),
-            ("nav-Chat", Tab::Chat),
-        ] {
-            let bounds = cx.debug_bounds(selector).expect(selector);
-            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
-            cx.run_until_parked();
-            shell.read_with(cx, |shell, _| assert_eq!(shell.tab, tab));
-        }
-        assert!(cx.debug_bounds("chat-model").is_some());
-        assert!(cx.debug_bounds("chat-send").is_some());
-    }
-
-    #[gpui::test]
-    async fn shell_switches_tab(cx: &mut gpui::TestAppContext) {
-        let shell = cx.new(Shell::new);
-        shell.update(cx, |shell, cx| {
-            assert_eq!(shell.tab, Tab::Server);
-            shell.set_tab(Tab::Chat, cx);
-            assert_eq!(shell.tab, Tab::Chat);
-        });
-    }
-
-    #[gpui::test]
-    async fn shell_renders_all_tabs(cx: &mut gpui::TestAppContext) {
-        let window = cx
-            .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(Shell::new)))
-            .await
-            .unwrap();
-        for (.., tab) in TABS {
-            window
-                .update(cx, |shell, _window, cx| shell.set_tab(tab, cx))
-                .unwrap();
-        }
-    }
 
     #[test]
     fn second_lock_fails() {
@@ -529,5 +576,181 @@ mod tests {
         // descriptor between fork and exec.
         first.unwrap().unlock().unwrap();
         assert!(acquire(dir.path()).is_some());
+    }
+
+    #[test]
+    fn a_lock_needs_a_usable_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(acquire(&file).is_none());
+        std::fs::create_dir(dir.path().join("studio.lock")).unwrap();
+        assert!(acquire(dir.path()).is_none());
+    }
+
+    #[test]
+    fn env_without_a_state_dir_gives_no_commands() {
+        let env = Env {
+            state_dir: Err("no home".into()),
+            ..Env::live()
+        };
+        assert!(env.server_cmds().is_err());
+        assert!(env.model_cmds().is_err());
+        assert!(env.chat_cmds().is_err());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ui_tests {
+    use super::*;
+    use crate::ui::testing::*;
+    use crate::ui::theme::Mode;
+
+    fn open<'a>(
+        sandbox: &Sandbox,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<Shell>, &'a mut gpui::VisualTestContext) {
+        cx.update(|cx| cx.bind_keys(key_bindings()));
+        let env = sandbox.env.clone();
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            let shell = Shell::new(env, cx);
+            window.focus(&shell.focus, cx);
+            shell
+        });
+        roomy(cx);
+        (shell, cx)
+    }
+
+    #[gpui::test]
+    fn sidebar_and_shortcuts_change_the_page(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (shell, cx) = open(&sandbox, cx);
+        let tab = |cx: &mut gpui::VisualTestContext| shell.read_with(cx, |s, _| s.tab);
+        for (_, label, _, expected) in TABS {
+            click(cx, format!("nav-{label}"));
+            assert_eq!(tab(cx), expected);
+        }
+        let primary = PRIMARY;
+        for (key, expected) in [
+            (format!("{primary}-1"), Tab::Server),
+            (format!("{primary}-2"), Tab::Chat),
+            (format!("{primary}-3"), Tab::Models),
+            (format!("{primary}-4"), Tab::Settings),
+            (format!("{primary}-5"), Tab::Logs),
+            ("home".into(), Tab::Server),
+            ("left".into(), Tab::Settings),
+            ("right".into(), Tab::Server),
+            ("right".into(), Tab::Network),
+            ("end".into(), Tab::Settings),
+            (format!("{primary}-n"), Tab::Chat),
+        ] {
+            shell.update_in(cx, |s, window, cx| window.focus(&s.focus, cx));
+            cx.run_until_parked();
+            cx.simulate_keystrokes(&key);
+            cx.run_until_parked();
+            assert_eq!(tab(cx), expected, "{key}");
+        }
+        cx.simulate_keystrokes(&format!("{primary}-1"));
+        cx.simulate_keystrokes(&format!("{primary}-k"));
+        cx.run_until_parked();
+        assert_eq!(tab(cx), Tab::Chat);
+        // The composer now has the focus: typing lands in it, and Escape
+        // reaches the shell without leaving the page.
+        cx.simulate_input("hi");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(tab(cx), Tab::Chat);
+        assert!(shown(cx, "chat-send"));
+    }
+
+    #[gpui::test]
+    fn theme_buttons_save_the_choice(cx: &mut gpui::TestAppContext) {
+        let _guard = theme::mode_lock();
+        let sandbox = Sandbox::new();
+        let (_shell, cx) = open(&sandbox, cx);
+        for (id, mode, saved) in [
+            ("theme-dark", Mode::Dark, "dark"),
+            ("theme-light", Mode::Light, "light"),
+            ("theme-system", Mode::System, "system"),
+        ] {
+            click(cx, id);
+            assert_eq!(theme::mode(), mode);
+            assert_eq!(
+                std::fs::read_to_string(sandbox.state().join("theme")).unwrap(),
+                saved
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn polling_restores_the_model_and_shows_the_server(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        std::fs::write(sandbox.state().join("autostart"), "").unwrap();
+        crate::engine::write_active(&sandbox.state(), Some("alpha,gpu"));
+        let (shell, cx) = open(&sandbox, cx);
+        shell.update(cx, |s, cx| s.start_polling(cx));
+        settle(cx, |cx| {
+            shell.read_with(cx, |s, cx| {
+                s.server
+                    .read(cx)
+                    .status
+                    .as_ref()
+                    .is_some_and(|st| st.running)
+            })
+        });
+        // The sidebar footer and the downloads scan are live now.
+        click(cx, "nav-Downloads");
+        settle(cx, |_| {
+            sandbox.requests().iter().any(|r| r.contains("/api/models"))
+        });
+        let set = |spec: Option<&str>, cx: &mut gpui::VisualTestContext| {
+            let spec = spec.map(str::to_string);
+            let state = sandbox.state();
+            cx.update(|_, cx| set_active_model(spec, &state, cx));
+        };
+        set(Some("alpha,cpu"), cx);
+        set(Some("alpha,cpu"), cx);
+        assert_eq!(
+            crate::engine::read_active(&sandbox.state()),
+            Some("alpha,cpu".into())
+        );
+        set(None, cx);
+        assert_eq!(cx.update(|_, cx| active_model(cx)), None);
+    }
+
+    #[gpui::test]
+    fn launch_opens_a_polling_window(cx: &mut gpui::TestAppContext) {
+        cx.executor().allow_parking();
+        let sandbox = Sandbox::new();
+        let env = sandbox.env.clone();
+        cx.update(|cx| launch(env, Some(Duration::from_secs(1)), cx));
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        let windows = cx.windows();
+        assert_eq!(windows.len(), 1);
+        let window = windows[0].downcast::<Shell>().unwrap();
+        assert!(window.update(cx, |s, _, _| s.polling).unwrap());
+    }
+
+    #[gpui::test]
+    fn a_window_that_cannot_open_is_only_reported(cx: &mut gpui::TestAppContext) {
+        let mut app = cx.to_async();
+        started(Err("no display".into()), &mut app);
+        assert!(cx.windows().is_empty());
+    }
+
+    #[gpui::test]
+    fn polling_without_a_state_dir_still_works(cx: &mut gpui::TestAppContext) {
+        let env = Env {
+            state_dir: Err("no home".into()),
+            ..Sandbox::new().env.clone()
+        };
+        let (shell, cx) = cx.add_window_view(|_, cx| Shell::new(env, cx));
+        roomy(cx);
+        shell.update(cx, |s, cx| s.start_polling(cx));
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |s, cx| s.server.read(cx).error.is_some()));
+        click(cx, "theme-system");
     }
 }

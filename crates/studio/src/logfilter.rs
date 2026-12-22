@@ -1,8 +1,11 @@
 //! Turns raw `litert-lm serve` output into readable log entries, and filters
 //! them. UI-agnostic.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Ordered by severity, so a filter means "this level and above".
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
+    Trace,
+    Debug,
     Info,
     Warn,
     Error,
@@ -11,6 +14,8 @@ pub enum Level {
 impl Level {
     pub fn label(self) -> &'static str {
         match self {
+            Level::Trace => "TRACE",
+            Level::Debug => "DEBUG",
             Level::Info => "INFO",
             Level::Warn => "WARN",
             Level::Error => "ERROR",
@@ -79,6 +84,10 @@ fn parse_line(line: &str) -> Entry {
             };
             let request = request.trim_end_matches(" HTTP/1.1");
             entry.message = format!("{request} → {status}");
+            // The app asks this every two seconds.
+            if entry.message == "GET /v1/models → 200" {
+                entry.level = Level::Trace;
+            }
         } else if let Some(error) = rest.strip_prefix("code ") {
             entry.level = Level::Error;
             let text = error.split_once("message ").map_or(error, |(_, m)| m);
@@ -96,23 +105,34 @@ fn parse_line(line: &str) -> Entry {
         entry.detail = Some(path.to_string());
     }
     let lower = entry.message.to_lowercase();
+    // `DEBUG:root:…` or `[TRACE]`: only the upper-case tag counts, so words
+    // such as "stack trace" do not hide a line.
+    let tagged = |tag: &str| {
+        entry
+            .message
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == tag)
+    };
     if lower.contains("error") || lower.contains("no such file") || lower.starts_with("traceback") {
         entry.level = Level::Error;
     } else if lower.contains("warn") {
         entry.level = Level::Warn;
+    } else if tagged("DEBUG") {
+        entry.level = Level::Debug;
+    } else if tagged("TRACE") {
+        entry.level = Level::Trace;
     }
     entry
 }
 
-/// Entries matching `needle` (case-insensitive, searches the detail too) and
-/// `level`. The app's own status polling is left out.
-pub fn entries(text: &str, needle: &str, level: Option<Level>) -> Vec<Entry> {
+/// Entries at `min` severity or above matching `needle` (case-insensitive,
+/// searches the detail too).
+pub fn entries(text: &str, needle: &str, min: Level) -> Vec<Entry> {
     let needle = needle.to_lowercase();
     text.lines()
         .filter(|line| !line.trim().is_empty())
         .map(parse_line)
-        .filter(|e| e.message != "GET /v1/models → 200")
-        .filter(|e| level.is_none_or(|l| e.level == l))
+        .filter(|e| e.level >= min)
         .filter(|e| {
             needle.is_empty()
                 || e.message.to_lowercase().contains(&needle)
@@ -127,6 +147,52 @@ pub fn entries(text: &str, needle: &str, level: Option<Level>) -> Vec<Entry> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn levels_come_from_the_words_and_the_status() {
+        let one = |line: &str| parse_line(line);
+        let at = |rest: &str| format!("127.0.0.1 - - [22/Dec/2026 22:02:53] {rest}");
+        assert_eq!(one(&at("\"GET /x HTTP/1.1\" 404 -")).level, Level::Warn);
+        assert_eq!(one(&at("\"GET /x HTTP/1.1\" 399 -")).level, Level::Info);
+        assert_eq!(one(&at("\"GET /x HTTP/1.1\" 500 -")).level, Level::Error);
+        assert_eq!(one(&at("something else")).message, "something else");
+        let stamped = one("2026-12-22 23:21:06.048 python[1:2] a Warning here");
+        assert_eq!(
+            (stamped.level, stamped.time.is_empty()),
+            (Level::Warn, false)
+        );
+        for line in [
+            "No such file",
+            "Traceback (most recent call last):",
+            "an ERROR",
+        ] {
+            assert_eq!(one(line).level, Level::Error, "{line}");
+        }
+        assert_eq!(one("all good").level, Level::Info);
+        assert_eq!(
+            one(&at("code 400, message Bad request")).message,
+            "Bad request"
+        );
+        assert_eq!(one("DEBUG:root:x").level, Level::Debug);
+        assert_eq!(one("[TRACE] x").level, Level::Trace);
+        assert_eq!(one("see the stack trace and debug it").level, Level::Info);
+        assert_eq!(one("DEBUG: an error").level, Level::Error);
+        let labels = [
+            Level::Trace,
+            Level::Debug,
+            Level::Info,
+            Level::Warn,
+            Level::Error,
+        ];
+        assert!(labels.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(
+            labels.map(Level::label),
+            ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"]
+        );
+        let load = one("Initializing engine for model: /m/gemma/model.litertlm");
+        assert_eq!(load.message, "Loading model gemma");
+        assert_eq!(load.detail.as_deref(), Some("/m/gemma/model.litertlm"));
+    }
+
     const SAMPLE: &str = r#"127.0.0.1 - - [22/Dec/2026 22:02:40] "GET /v1/models HTTP/1.1" 200 -
 Initializing engine for model: /h/.litert-lm/models/gemma/model.litertlm
 127.0.0.1 - - [22/Dec/2026 22:02:53] code 500, message Failed to load engine: LiteRtLmError('failed\\n? ERROR: [a.cc:1]\\n? ERROR: [b.h:472]\\n? Signature not found: decode')
@@ -136,8 +202,10 @@ Initializing engine for model: /h/.litert-lm/models/gemma/model.litertlm
 
     #[test]
     fn parses_requests_loads_and_native_errors() {
-        let all = entries(SAMPLE, "", None);
+        let all = entries(SAMPLE, "", Level::Info);
         assert_eq!(all.len(), 4, "polling is hidden: {all:?}");
+        let traced = entries(SAMPLE, "", Level::Trace);
+        assert_eq!((traced.len(), traced[0].level), (5, Level::Trace));
         assert_eq!(all[0].message, "Loading model gemma");
         assert_eq!(
             all[1].message,
@@ -155,8 +223,9 @@ Initializing engine for model: /h/.litert-lm/models/gemma/model.litertlm
 
     #[test]
     fn filters_by_level_and_text_including_detail() {
-        assert_eq!(entries(SAMPLE, "", Some(Level::Error)).len(), 2);
-        assert_eq!(entries(SAMPLE, "B.H:472", None).len(), 1);
-        assert!(entries(SAMPLE, "nothing", None).is_empty());
+        assert_eq!(entries(SAMPLE, "", Level::Error).len(), 2);
+        assert_eq!(entries("warn\nfine\nerror", "", Level::Warn).len(), 2);
+        assert_eq!(entries(SAMPLE, "B.H:472", Level::Info).len(), 1);
+        assert!(entries(SAMPLE, "nothing", Level::Info).is_empty());
     }
 }

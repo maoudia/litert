@@ -30,6 +30,9 @@ impl Op {
     }
 }
 
+/// One CLI call, boxed so `run` exists once.
+type Command = Box<dyn FnOnce(ModelCmds) -> Result<String, String> + Send>;
+
 pub struct ModelsView {
     cmds: Result<ModelCmds, String>,
     pub output: String,
@@ -55,10 +58,6 @@ pub struct ModelsView {
 }
 
 impl ModelsView {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        Self::from_cmds(ModelCmds::live(), cx)
-    }
-
     pub fn from_cmds(cmds: Result<ModelCmds, String>, cx: &mut Context<Self>) -> Self {
         Self {
             cmds,
@@ -83,12 +82,7 @@ impl ModelsView {
         }
     }
 
-    fn run(
-        &mut self,
-        cx: &mut Context<Self>,
-        op: Op,
-        f: impl FnOnce(ModelCmds) -> Result<String, String> + Send + 'static,
-    ) {
+    fn run(&mut self, cx: &mut Context<Self>, op: Op, f: Command) {
         let cmds = match self.cmds.clone() {
             Ok(cmds) => cmds,
             Err(e) => {
@@ -133,7 +127,7 @@ impl ModelsView {
         if self.busy_list {
             return;
         }
-        self.run(cx, Op::List, |cmds| cmds.list());
+        self.run(cx, Op::List, Box::new(|cmds| cmds.list()));
     }
 
     /// Import one model from the form.
@@ -152,7 +146,7 @@ impl ModelsView {
             hf_repo: opt(self.import_hf_repo.read(cx).content().to_string()),
             hf_token: opt(self.import_hf_token.read(cx).content().to_string()),
         };
-        self.run(cx, Op::Import, move |cmds| cmds.import(&req));
+        self.run(cx, Op::Import, Box::new(move |cmds| cmds.import(&req)));
     }
 
     /// Rename one registry id.
@@ -165,7 +159,11 @@ impl ModelsView {
         if old.is_empty() || new_id.is_empty() {
             return;
         }
-        self.run(cx, Op::Rename, move |cmds| cmds.rename(&old, &new_id));
+        self.run(
+            cx,
+            Op::Rename,
+            Box::new(move |cmds| cmds.rename(&old, &new_id)),
+        );
     }
 
     /// Two-step delete: first click arms, second deletes.
@@ -180,7 +178,7 @@ impl ModelsView {
         }
         self.delete_armed = false;
         let id = self.delete_id.read(cx).content().trim().to_string();
-        self.run(cx, Op::Delete, move |cmds| cmds.delete(&id));
+        self.run(cx, Op::Delete, Box::new(move |cmds| cmds.delete(&id)));
     }
 
     fn server(&self) -> Result<ServerCmds, String> {
@@ -621,5 +619,195 @@ mod tests {
         cx.run_until_parked();
         let got = std::fs::read_to_string(&log).unwrap();
         assert_eq!(got.lines().collect::<Vec<_>>(), vec!["delete", "x"]);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ui_tests {
+    use super::*;
+    use crate::ui::testing::*;
+
+    fn open<'a>(
+        sandbox: &Sandbox,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (Entity<ModelsView>, &'a mut gpui::VisualTestContext) {
+        let cmds = sandbox.env.model_cmds();
+        let (view, cx) = cx.add_window_view(|_, cx| ModelsView::from_cmds(cmds, cx));
+        roomy(cx);
+        click(cx, "models-refresh");
+        (view, cx)
+    }
+
+    fn idle(view: &Entity<ModelsView>, cx: &mut gpui::VisualTestContext) {
+        settle(cx, |cx| {
+            view.read_with(cx, |v, _| {
+                v.loading.is_none()
+                    && !(v.busy_list || v.busy_import || v.busy_rename || v.busy_delete)
+            })
+        });
+    }
+
+    #[gpui::test]
+    fn pick_a_backend_load_reload_and_eject(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        assert_eq!(view.read_with(cx, |v, _| v.rows.len()), 2);
+        for (label, backend) in [
+            ("GPU", Some(Backend::Gpu)),
+            ("NPU", Some(Backend::Npu)),
+            ("Auto", None),
+            ("CPU", Some(Backend::Cpu)),
+        ] {
+            click(cx, format!("backend-alpha-{label}"));
+            assert!(view.read_with(cx, |v, _| v.choice.get("alpha").copied() == backend));
+        }
+
+        click(cx, "load-alpha");
+        idle(&view, cx);
+        assert_eq!(
+            cx.update(|_, cx| crate::ui::active_model(cx)),
+            Some("alpha,cpu".into())
+        );
+        assert!(sandbox.argv().contains("serve --host 127.0.0.1"));
+        assert_eq!(
+            crate::engine::read_active(&sandbox.state()),
+            Some("alpha,cpu".into())
+        );
+
+        // Loaded: the same button reloads, and Eject restarts the server.
+        click(cx, "load-alpha");
+        idle(&view, cx);
+        click(cx, "models-eject");
+        idle(&view, cx);
+        assert_eq!(cx.update(|_, cx| crate::ui::active_model(cx)), None);
+        assert!(view.read_with(cx, |v, _| v.error.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_rejected_load_says_so_and_only_one_runs_at_a_time(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        sandbox.serve(|request| {
+            if request.starts_with("GET") {
+                (200, r#"{"data":[]}"#.into())
+            } else {
+                (500, String::new())
+            }
+        });
+        let (view, cx) = open(&sandbox, cx);
+        view.update(cx, |v, cx| {
+            v.load_model("alpha".into(), cx);
+            v.load_model("beta".into(), cx);
+            assert_eq!(v.loading.as_deref(), Some("alpha"));
+        });
+        idle(&view, cx);
+        assert!(view.read_with(cx, |v, _| v.error.is_some()));
+        assert_eq!(cx.update(|_, cx| crate::ui::active_model(cx)), None);
+    }
+
+    #[gpui::test]
+    fn rename_delete_and_import_from_the_forms(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+
+        click(cx, "more-alpha");
+        assert!(shown(cx, "models-rename"));
+        // No new name yet: the button is inert.
+        click(cx, "models-rename");
+        view.update(cx, |v, cx| {
+            v.rename_model(cx);
+            v.rename_new.update(cx, |i, cx| i.set_content("gamma", cx));
+        });
+        cx.run_until_parked();
+        click(cx, "models-rename");
+        idle(&view, cx);
+        assert!(sandbox.argv().contains("rename alpha gamma"));
+        idle(&view, cx);
+        assert!(view.read_with(cx, |v, _| v.expanded.is_none()));
+
+        click(cx, "more-beta");
+        click(cx, "models-delete");
+        assert!(view.read_with(cx, |v, _| v.delete_armed));
+        assert!(!sandbox.argv().contains("delete"));
+        // Closing the row disarms the delete.
+        click(cx, "more-beta");
+        assert!(view.read_with(cx, |v, _| !v.delete_armed && v.expanded.is_none()));
+        click(cx, "more-beta");
+        click(cx, "models-delete");
+        click(cx, "models-delete");
+        idle(&view, cx);
+        assert!(sandbox.argv().contains("delete beta"));
+
+        // Import stays inert without a source.
+        click(cx, "models-import");
+        view.update(cx, |v, cx| v.import_model(cx));
+        assert!(!sandbox.argv().contains("import"));
+        click(cx, "models-browse");
+        cx.simulate_path_prompt_response(|_| Some(vec!["/tmp/x.litertlm".into()]));
+        cx.run_until_parked();
+        view.update(cx, |v, cx| {
+            v.import_id.update(cx, |i, cx| i.set_content(" x ", cx));
+            v.import_hf_repo
+                .update(cx, |i, cx| i.set_content("o/r", cx));
+            v.import_hf_token
+                .update(cx, |i, cx| i.set_content("  ", cx));
+        });
+        cx.run_until_parked();
+        click(cx, "models-import");
+        idle(&view, cx);
+        assert!(
+            sandbox
+                .argv()
+                .contains("import /tmp/x.litertlm x --from-huggingface-repo o/r\n")
+        );
+        // A cancelled picker leaves the field alone.
+        click(cx, "models-browse");
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |v, cx| v.import_source.read(cx).content().to_string()),
+            "/tmp/x.litertlm"
+        );
+    }
+
+    #[gpui::test]
+    fn busy_operations_ignore_a_second_request(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        view.update(cx, |v, cx| {
+            (v.busy_list, v.busy_import, v.busy_rename, v.busy_delete) = (true, true, true, true);
+            v.import_source.update(cx, |i, cx| i.set_content("a", cx));
+            v.rename_old.update(cx, |i, cx| i.set_content("a", cx));
+            v.rename_new.update(cx, |i, cx| i.set_content("b", cx));
+            v.refresh(cx);
+            v.import_model(cx);
+            v.rename_model(cx);
+            v.delete_model(cx);
+            v.expanded = Some("alpha".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(sandbox.argv(), "list\n");
+        assert!(view.read_with(cx, |v, _| !v.delete_armed));
+    }
+
+    #[gpui::test]
+    fn failures_are_shown(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        sandbox.fail_cli(true);
+        let (view, cx) = open(&sandbox, cx);
+        idle(&view, cx);
+        assert!(view.read_with(cx, |v, _| v.error.as_ref().unwrap().contains("boom")));
+
+        view.update(cx, |v, cx| {
+            v.cmds = Err("no state dir".into());
+            v.refresh(cx);
+            v.error = None;
+            v.load_model("alpha".into(), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |v, _| v.error.clone()),
+            Some("no state dir".into())
+        );
     }
 }

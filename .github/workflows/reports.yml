@@ -59,7 +59,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # lmkit-studio (GPUI) needs Linux graphics deps; tests run headless.
       - name: Install Linux graphics deps
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libfontconfig-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev xvfb
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libfontconfig-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev xvfb ffmpeg mesa-vulkan-drivers
       - uses: actions/setup-node@v7
         with:
           node-version: 22

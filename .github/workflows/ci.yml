@@ -39,9 +39,8 @@ jobs:
         with:
           tool: cargo-llvm-cov
       # Coverage gate: 100% of functions, 0 uncovered lines (region-union
-      # metric: a line covered in any instantiation counts), core+cli only
-      # (lmkit-studio is exempt by spec ruling; its tests run in the studio
-      # job below).
+      # metric: a line covered in any instantiation counts). This step is
+      # core+cli; lmkit-studio has the same gate in the studio job below.
       # crates/core/src/test_io.rs is test scaffolding (failing IO doubles)
       # and is excluded; see README.
       # --show-missing-lines prints nothing on a green run; on a red run it names
@@ -81,15 +80,32 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
+      # The recorder tests drive a real ffmpeg with a generated tone.
+      - name: Install ffmpeg (macOS)
+        if: matrix.os == 'macos-latest'
+        run: brew install ffmpeg
       - name: Install Linux graphics deps
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libfontconfig-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev xvfb
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-x11-dev libwayland-dev libvulkan-dev libasound2-dev libfontconfig-dev libxcb1-dev libxcb-xkb-dev libx11-xcb-dev xvfb ffmpeg mesa-vulkan-drivers
       - run: cargo clippy -p lmkit-studio --all-targets -- -D warnings
       - name: Test
-        if: matrix.os != 'ubuntu-latest'
+        if: matrix.os == 'windows-latest'
         run: cargo test -p lmkit-studio
+      - uses: taiki-e/install-action@v2
+        if: matrix.os == 'macos-latest'
+        with:
+          tool: cargo-llvm-cov
+      # Studio coverage gate, same bar as core+cli. It runs on macOS, where
+      # every platform-specific reading has code; the UI tests are headless,
+      # and tests/launch.rs opens the real app once. ui/testing.rs is test
+      # scaffolding, and core is measured by the job above.
+      - name: Test and coverage (macOS)
+        if: matrix.os == 'macos-latest'
+        run: >-
+          cargo llvm-cov -p lmkit-studio --fail-under-functions 100 --fail-uncovered-lines 0
+          --ignore-filename-regex 'ui/testing\.rs|crates/(core|cli)/' --show-missing-lines
       - name: Test (Linux, headless)
         if: matrix.os == 'ubuntu-latest'
         run: xvfb-run -a cargo test -p lmkit-studio

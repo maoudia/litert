@@ -48,14 +48,10 @@ pub fn choices(listen: &str) -> Vec<String> {
 
 /// The saved choice while it still reaches the server, else the default.
 pub fn chosen(listen: &str, state_dir: &Path) -> String {
-    let choices = choices(listen);
+    let mut choices = choices(listen);
     let saved = std::fs::read_to_string(file(state_dir)).unwrap_or_default();
-    choices
-        .iter()
-        .find(|h| **h == saved.trim())
-        .or(choices.first())
-        .cloned()
-        .unwrap_or_else(|| listen.into())
+    let at = choices.iter().position(|h| h == saved.trim()).unwrap_or(0);
+    choices.swap_remove(at)
 }
 
 pub fn choose(host: &str, state_dir: &Path) -> Result<(), String> {
@@ -76,6 +72,25 @@ pub fn base_url(host: &str, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wildcard_offers_this_computers_names_once() {
+        let all = choices("0.0.0.0");
+        assert_eq!(all[..2], ["127.0.0.1", "localhost"]);
+        for name in hostname().into_iter().chain(lan_ip()) {
+            assert!(all.contains(&name), "{name} missing from {all:?}");
+        }
+        assert_eq!(choices("::"), all);
+        assert_eq!(choices("localhost"), ["localhost", "127.0.0.1"]);
+        assert_eq!(base_url("box", 80), "http://box:80");
+    }
+
+    #[test]
+    fn saving_the_address_under_a_file_fails() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let err = choose("localhost", file.path()).unwrap_err();
+        assert!(err.starts_with("cannot save the address"), "{err}");
+    }
 
     #[test]
     fn the_saved_name_holds_only_while_it_reaches_the_server() {
