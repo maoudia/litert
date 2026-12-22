@@ -1,13 +1,19 @@
 //! lmkit-studio command layer: thin ports over lmkit-core for the Server,
 //! Models, Settings and chat views. All environment-derived values are
 //! injected (ServerCmds/ModelCmds/ChatCmds fields), so tests never mutate
-//! process env. The `#[tauri::command]` wrappers fill the injections from
-//! the real environment.
+//! process env. The GPUI views construct the live command structs from the
+//! real environment.
 
 pub mod chat;
 pub use chat::{ChatBridge, ChatCmds, ChatEvent, ChatRequest, Emitter};
 
+pub mod chat_state;
+pub mod export;
+pub mod logfilter;
 pub mod models;
+pub mod presets;
+pub mod store;
+pub mod ui;
 pub use models::{ImportRequest, ModelCmds};
 
 use std::path::PathBuf;
@@ -20,7 +26,7 @@ use lmkit_core::{config, supervisor};
 pub use lmkit_core::supervisor::BinarySource;
 
 /// Serializable snapshot of the server for the Server view.
-#[derive(serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ServerStatus {
     pub running: bool,
     pub pid: Option<u32>,
@@ -34,6 +40,7 @@ pub struct ServerStatus {
 /// never mutate process env: `state_dir` holds pid/log/config state,
 /// `bin_env` stands in for `$LITERT_LM_BIN`, and `home`/`cwd` feed the
 /// binary resolution chain.
+#[derive(Clone, Debug)]
 pub struct ServerCmds {
     pub state_dir: PathBuf,
     pub bin_env: Option<String>,

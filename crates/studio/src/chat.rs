@@ -42,6 +42,9 @@ pub struct ChatRequest {
     pub prompt: String,
     pub history: Vec<HistoryMsg>,
     pub model: Option<String>,
+    /// Optional per-request system prompt; wins over config.toml `system`.
+    #[serde(default)]
+    pub system: Option<String>,
 }
 
 /// Everything `chat_stream_with_history` needs, resolved from config/env/request.
@@ -57,6 +60,7 @@ pub struct ResolvedTurn {
 /// Chat commands with the environment-derived values injected, so tests
 /// never mutate process env: `state_dir` holds config/pid state and
 /// `env_model` stands in for `$LITERT_LM_MODEL`.
+#[derive(Clone, Debug)]
 pub struct ChatCmds {
     pub state_dir: PathBuf,
     pub env_model: Option<String>,
@@ -90,6 +94,16 @@ impl ChatCmds {
     /// single-registered-model — the last is a server query that can Err
     /// ("no model" / server unreachable), and that Err propagates.
     pub fn effective(&self, req_model: Option<&str>) -> Result<ResolvedTurn, String> {
+        self.effective_with_system(req_model, None)
+    }
+
+    /// Like [`ChatCmds::effective`] with an optional per-request system
+    /// prompt overriding config.toml `system`.
+    pub fn effective_with_system(
+        &self,
+        req_model: Option<&str>,
+        req_system: Option<&str>,
+    ) -> Result<ResolvedTurn, String> {
         let (host, port) = self.addr()?;
         let cfg = config::load(&config::path(&self.state_dir))?;
         let model = resolve_model(
@@ -103,7 +117,7 @@ impl ChatCmds {
             host,
             port,
             model: with_backend(&model, cfg.backend.as_deref()),
-            system: cfg.system,
+            system: req_system.map(str::to_string).or(cfg.system),
             max_tokens: cfg.max_tokens,
         })
     }

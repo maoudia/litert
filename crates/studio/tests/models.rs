@@ -109,7 +109,7 @@ fn models_import_builds_cli_args() {
 
 #[test]
 fn import_request_pins_camelcase_wire_shape() {
-    // The Tauri wire contract: the JS side sends camelCase keys
+    // The wire contract: callers send camelCase keys
     // (`hfRepo`/`hfToken`) that serde maps onto the snake_case fields.
     // Removing #[serde(rename_all = "camelCase")] must fail here.
     // (i) All fields present in camelCase wire form → they land correctly.
