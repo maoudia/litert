@@ -803,9 +803,19 @@ fn echo_run(
 #[test]
 fn model_list_passes_through() {
     let dir = tempfile::tempdir().unwrap();
-    let (code, exe, _err) = echo_run("list", dir.path(), &["lmkit", "model", "list"]);
-    assert_eq!(code, std::process::ExitCode::SUCCESS);
-    assert_eq!(echo_args(&exe), "list");
+    let (code, exe, err) = echo_run("list", dir.path(), &["lmkit", "model", "list"]);
+    assert_eq!(
+        code,
+        std::process::ExitCode::SUCCESS,
+        "stderr: {}",
+        out_str(&err)
+    );
+    assert_eq!(
+        echo_args(&exe),
+        "list",
+        "fake never wrote its args file (exe: {})",
+        exe.display()
+    );
 }
 
 #[test]
@@ -906,7 +916,7 @@ fn model_reports_failure_and_missing_binary() {
 #[test]
 fn serve_runs_in_the_foreground_with_config() {
     let dir = tempfile::tempdir().unwrap();
-    let (code, exe, _err) = echo_run(
+    let (code, exe, err) = echo_run(
         "serve",
         dir.path(),
         &[
@@ -920,9 +930,18 @@ fn serve_runs_in_the_foreground_with_config() {
             "npus.json",
         ],
     );
-    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert_eq!(
+        code,
+        std::process::ExitCode::SUCCESS,
+        "stderr: {}",
+        out_str(&err)
+    );
     let args = echo_args(&exe);
-    assert!(args.starts_with("serve\n"), "{args}");
+    assert!(
+        args.starts_with("serve\n"),
+        "{args} (exe: {})",
+        exe.display()
+    );
     assert!(args.contains("--host\n127.0.0.1"), "{args}");
     assert!(args.contains("--port\n9379"), "{args}");
     assert!(args.contains("--config\nnpus.json"), "{args}");
