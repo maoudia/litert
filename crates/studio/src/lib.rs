@@ -4,14 +4,22 @@
 //! process env. The GPUI views construct the live command structs from the
 //! real environment.
 
+pub mod address;
+pub mod attach;
+pub mod catalog;
 pub mod chat;
+pub mod engine;
+pub mod integrations;
+pub mod record;
 pub use chat::{ChatBridge, ChatCmds, ChatEvent, ChatRequest, Emitter};
 
 pub mod chat_state;
 pub mod export;
 pub mod logfilter;
+pub mod markdown;
 pub mod models;
 pub mod presets;
+pub mod stats;
 pub mod store;
 pub mod ui;
 pub use models::{ImportRequest, ModelCmds};

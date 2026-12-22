@@ -2,21 +2,40 @@
 //! persistent sessions sidebar, copy/export buttons and tokens/sec.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use async_channel::{Receiver, Sender};
 use gpui::{
-    ClipboardItem, Context, Entity, Focusable, Subscription, UniformListScrollHandle, Window, div,
-    prelude::*, uniform_list,
+    ClipboardItem, Context, Entity, ExternalPaths, Focusable, FontWeight, HighlightStyle,
+    ScrollHandle, StyledText, Subscription, Window, div, prelude::*, px,
 };
 
+use crate::attach::{self, Attachment};
 use crate::chat::{ChatBridge, ChatCmds, ChatEvent};
-use crate::chat_state::{ChatState, Role, reduce, tokens_per_sec};
+use crate::chat_state::{ChatMsg, ChatState, Role, reduce};
+use crate::engine::{self, Backend};
 use crate::export::to_markdown;
+use crate::markdown::{self, Block, Inline, Style};
 use crate::presets::{self, Preset};
+use crate::record::{self, Recording};
 use crate::store::{self, Session};
 use crate::ui::emitter::GpuiEmitter;
+use crate::ui::models::ModelsView;
 use crate::ui::text_input::{TextInput, TextInputEvent};
+use crate::ui::theme::Theme;
+use crate::ui::widgets::{self, Kind};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Models,
+    Presets,
+}
+
+const STARTERS: [&str; 4] = [
+    "Explain how a neural network learns",
+    "Write a Python function that reverses a list",
+    "Draft a short, friendly follow-up email",
+    "Give me three ideas for dinner tonight",
+];
 
 pub struct ChatView {
     cmds: Result<ChatCmds, String>,
@@ -26,8 +45,6 @@ pub struct ChatView {
     pub state: ChatState,
     input: Entity<TextInput>,
     _submit_sub: Subscription,
-    pub models: Vec<String>,
-    pub selected_model: Option<String>,
     pub presets: Vec<Preset>,
     pub selected_preset: Option<usize>,
     pub sessions: Vec<Session>,
@@ -35,11 +52,15 @@ pub struct ChatView {
     pub notice: Option<String>,
     pub sending: bool,
     pub stopping: bool,
-    turn_started: Option<Instant>,
-    token_count: usize,
-    pub last_tps: Option<f64>,
+    /// Files waiting to go with the next message.
+    pub pending: Vec<Attachment>,
+    thinking: bool,
+    recording: Option<Recording>,
     consumer_started: bool,
-    scroll: UniformListScrollHandle,
+    scroll: ScrollHandle,
+    /// Library and loading state for the model picker.
+    pub library: Option<Entity<ModelsView>>,
+    menu: Option<Menu>,
     last_count: usize,
     /// Destination for Markdown exports; `None` falls back to the state dir.
     pub downloads_dir: Option<std::path::PathBuf>,
@@ -52,6 +73,7 @@ fn state_dir_of(cmds: &Result<ChatCmds, String>) -> Option<std::path::PathBuf> {
 fn event_turn(event: &ChatEvent) -> u32 {
     match event {
         ChatEvent::Token { turn, .. }
+        | ChatEvent::Usage { turn, .. }
         | ChatEvent::Done { turn }
         | ChatEvent::Error { turn, .. } => *turn,
     }
@@ -81,7 +103,12 @@ impl ChatView {
             .as_deref()
             .map(store::load_all)
             .unwrap_or_default();
-        let input = cx.new(|cx| TextInput::new_multiline("Send a message…", cx));
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new_multiline("Ask anything…", cx);
+            input.bare = true;
+            input
+        });
+        cx.observe(&input, |_, _, cx| cx.notify()).detach();
         let submit = cx.subscribe(&input, |this, _input, event: &TextInputEvent, cx| {
             if *event == TextInputEvent::Submit {
                 this.send(cx);
@@ -95,8 +122,6 @@ impl ChatView {
             state: ChatState::new(),
             input,
             _submit_sub: submit,
-            models: Vec::new(),
-            selected_model: None,
             presets,
             selected_preset: None,
             sessions,
@@ -104,16 +129,23 @@ impl ChatView {
             notice: None,
             sending: false,
             stopping: false,
-            turn_started: None,
-            token_count: 0,
-            last_tps: None,
+            pending: Vec::new(),
+            thinking: false,
+            recording: None,
             consumer_started: false,
-            scroll: UniformListScrollHandle::new(),
+            scroll: ScrollHandle::new(),
+            library: None,
+            menu: None,
             last_count: 0,
             downloads_dir: std::env::var_os("HOME")
                 .map(|h| std::path::PathBuf::from(h).join("Downloads"))
                 .filter(|p| p.is_dir()),
         }
+    }
+
+    pub fn attach_library(&mut self, library: Entity<ModelsView>, cx: &mut Context<Self>) {
+        cx.observe(&library, |_, _, cx| cx.notify()).detach();
+        self.library = Some(library);
     }
 
     /// Drain the event channel into the reducer (called once by the shell).
@@ -139,64 +171,47 @@ impl ChatView {
         .detach();
     }
 
-    /// Fetch the models the running server serves (best effort: empty list
-    /// when the server is down).
-    pub fn refresh_models(&mut self, cx: &mut Context<Self>) {
-        let Ok(cmds) = self.cmds.clone() else {
-            return;
-        };
-        let task = cx.background_spawn(async move {
-            let (host, port) = cmds.addr()?;
-            lmkit_core::openai::models(&host, port)
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(models) = task.await else {
-                return;
-            };
-            this.update(cx, |view, cx| {
-                if let Some(sel) = &view.selected_model
-                    && !models.contains(sel)
-                {
-                    view.selected_model = None;
-                }
-                view.models = models;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    pub fn cycle_model(&mut self, cx: &mut Context<Self>) {
-        let mut choices: Vec<Option<String>> = vec![None];
-        choices.extend(self.models.iter().cloned().map(Some));
-        let idx = choices
-            .iter()
-            .position(|c| *c == self.selected_model)
-            .unwrap_or(0);
-        self.selected_model = choices[(idx + 1) % choices.len()].clone();
-        cx.notify();
-    }
-
-    pub fn cycle_preset(&mut self, cx: &mut Context<Self>) {
-        let next = match self.selected_preset {
-            None => Some(0),
-            Some(i) if i + 1 < self.presets.len() => Some(i + 1),
-            Some(_) => None,
-        };
-        self.selected_preset = next;
-        cx.notify();
-    }
-
     /// Send the composer text as a new turn.
     pub fn send(&mut self, cx: &mut Context<Self>) {
-        let prompt = self.input.read(cx).content().trim().to_string();
+        let mut prompt = self.input.read(cx).content().trim().to_string();
+        if prompt.is_empty() && !self.pending.is_empty() {
+            let voice = self.pending.iter().any(|a| a.kind == attach::Kind::Audio);
+            prompt = if voice {
+                "Answer what is said in the audio."
+            } else {
+                "Describe the attached files."
+            }
+            .into();
+        }
+        self.start(prompt, None, cx);
+    }
+
+    /// Ask the last question again. The old exchange is only replaced once
+    /// the new turn has started, so a failed retry loses nothing.
+    pub fn regenerate(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.state.msgs.iter().rposition(|m| m.role == Role::User) else {
+            return;
+        };
+        let prompt = self.state.msgs[at].content.clone();
+        self.start(prompt, Some(at), cx);
+    }
+
+    /// `replace_from` drops that message and what follows; `None` appends the
+    /// composer's draft.
+    fn start(&mut self, prompt: String, replace_from: Option<usize>, cx: &mut Context<Self>) {
         if prompt.is_empty() || self.state.busy || self.sending {
             return;
         }
         self.sending = true;
-        let history = self.state.history();
-        let model = self.selected_model.clone();
+        let mut kept = self.state.clone();
+        kept.msgs.truncate(replace_from.unwrap_or(kept.msgs.len()));
+        let history = kept.history();
+        let model = crate::ui::active_model(cx);
+        let attachments = match replace_from {
+            Some(at) => self.state.msgs[at].attachments.clone(),
+            None => self.pending.clone(),
+        };
+        let thinking = self.thinking;
         let system = self
             .selected_preset
             .and_then(|i| self.presets.get(i))
@@ -205,10 +220,22 @@ impl ChatView {
         let bridge = Arc::clone(&self.bridge);
         let tx = self.tx.clone();
         let prompt_task = prompt.clone();
+        let sent = attachments.clone();
         let task = cx.background_spawn(async move {
             let cmds = cmds?;
-            let target = cmds.effective_with_system(model.as_deref(), system.as_deref())?;
-            bridge.spawn_turn(Arc::new(GpuiEmitter(tx)), &target, &prompt_task, &history)
+            let mut target = cmds.effective_with_system(model.as_deref(), system.as_deref())?;
+            target.thinking = Some(thinking);
+            let parts = sent
+                .iter()
+                .map(Attachment::part)
+                .collect::<Result<Vec<_>, _>>()?;
+            bridge.spawn_turn(
+                Arc::new(GpuiEmitter(tx)),
+                &target,
+                &prompt_task,
+                &history,
+                parts,
+            )
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -216,11 +243,14 @@ impl ChatView {
                 view.sending = false;
                 match result {
                     Ok(turn) => {
-                        view.state.start_turn(turn, prompt);
-                        view.turn_started = Some(Instant::now());
-                        view.token_count = 0;
-                        view.last_tps = None;
-                        view.input.update(cx, |input, cx| input.set_content("", cx));
+                        if let Some(at) = replace_from {
+                            view.state.msgs.truncate(at);
+                        }
+                        view.state.start_turn(turn, prompt, attachments);
+                        if replace_from.is_none() {
+                            view.pending.clear();
+                            view.input.update(cx, |input, cx| input.set_content("", cx));
+                        }
                     }
                     Err(e) => {
                         // The turn never started: banner only, draft stays.
@@ -232,6 +262,85 @@ impl ChatView {
             .ok();
         })
         .detach();
+    }
+
+    pub fn attach(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        for path in paths.into_iter().filter(|p| p.is_file()) {
+            let attachment = Attachment::new(path);
+            if !self.pending.contains(&attachment) {
+                self.pending.push(attachment);
+            }
+        }
+        cx.notify();
+    }
+
+    fn browse(&mut self, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = picked.await {
+                let _ = this.update(cx, |view, cx| view.attach(paths, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Start recording, or stop and send what was said.
+    fn toggle_recording(&mut self, cx: &mut Context<Self>) {
+        let Some(recording) = self.recording.take() else {
+            let started = state_dir_of(&self.cmds)
+                .ok_or_else(|| "no state directory".to_string())
+                .and_then(|dir| record::start(&dir.join("recordings"), &now_id()));
+            match started {
+                Ok(recording) => self.recording = Some(recording),
+                Err(e) => self.state.error = Some(e),
+            }
+            cx.notify();
+            return;
+        };
+        let task = cx.background_spawn(async move { recording.stop() });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |view, cx| {
+                match result {
+                    Ok(path) => {
+                        view.attach(vec![path], cx);
+                        // A typed draft stays for the user to send with the clip.
+                        if view.input.read(cx).content().trim().is_empty() {
+                            view.send(cx);
+                        }
+                    }
+                    Err(e) => view.state.error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Reload the model on another accelerator.
+    fn switch_backend(&mut self, backend: Backend, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
+            return;
+        };
+        let id = crate::ui::active_model(cx)
+            .map(|spec| engine::split_spec(&spec).0.to_string())
+            .or_else(|| library.read(cx).rows.first().map(|row| row.id.clone()));
+        let Some(id) = id else {
+            self.state.error = Some("No models yet. Get one in Downloads.".into());
+            cx.notify();
+            return;
+        };
+        library.update(cx, |library, cx| {
+            library.choice.insert(id.clone(), backend);
+            library.load_model(id, cx);
+        });
+        cx.notify();
     }
 
     /// Cancel the running turn; partial text stays.
@@ -258,23 +367,16 @@ impl ChatView {
         if self.state.turn != Some(event_turn(&event)) {
             return;
         }
-        let terminal = !matches!(event, ChatEvent::Token { .. });
-        if let ChatEvent::Token { .. } = event {
-            self.token_count += 1;
-            if self.turn_started.is_none() {
-                self.turn_started = Some(Instant::now());
-            }
-        }
+        let done = matches!(event, ChatEvent::Done { .. });
+        let terminal = done || matches!(event, ChatEvent::Error { .. });
         self.state = reduce(self.state.clone(), &event);
         if terminal {
             self.stopping = false;
-            if let Some(started) = self.turn_started.take() {
-                self.last_tps = Some(tokens_per_sec(self.token_count, started.elapsed()));
-            }
-            if matches!(event, ChatEvent::Done { .. }) {
+            if done {
                 self.autosave(cx);
             }
         }
+        cx.notify();
     }
 
     fn autosave(&mut self, _cx: &mut Context<Self>) {
@@ -299,7 +401,6 @@ impl ChatView {
         self.current_session = None;
         self.notice = None;
         self.stopping = false;
-        self.last_tps = None;
         cx.notify();
     }
 
@@ -312,7 +413,6 @@ impl ChatView {
             };
             self.current_session = Some(s.id.clone());
             self.stopping = false;
-            self.last_tps = None;
             cx.notify();
         }
     }
@@ -365,104 +465,53 @@ impl ChatView {
     }
 }
 
-fn pill_button(
-    id: &str,
-    label: String,
-    disabled: bool,
-    theme: &super::theme::Theme,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    div()
-        .id(id.to_string())
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.card)
-        .text_color(theme.fg)
-        .when(disabled, |this| this.opacity(0.5))
-        .when(!disabled, |this| {
-            this.cursor_pointer().hover(|s| s.bg(theme.border))
-        })
-        .child(label)
-        .on_click(move |ev, window, cx| {
-            if !disabled {
-                on_click(ev, window, cx);
-            }
-        })
-}
-
-impl gpui::Render for ChatView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = super::theme::Theme::new(cx);
-        let messages = self.state.msgs.clone();
-        let error = self.state.error.clone();
-        let busy = self.state.busy;
-        let draft_empty = self.input.read(cx).content().trim().is_empty();
-        let model_label = self
-            .selected_model
-            .clone()
-            .unwrap_or_else(|| "default (config)".into());
-        let preset_label = self
-            .selected_preset
-            .and_then(|i| self.presets.get(i))
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| "No preset".into());
-        let sessions = self.sessions.clone();
+impl ChatView {
+    fn history_list(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.current_session.clone();
-        let notice = self.notice.clone();
-        let tps = self.last_tps;
-        if messages.len() != self.last_count {
-            if messages.len() > self.last_count {
-                self.scroll.scroll_to_bottom();
-            }
-            self.last_count = messages.len();
-        }
-
-        let sidebar = div()
+        div()
+            .id("chat-sessions")
             .flex()
             .flex_col()
-            .gap_2()
-            .w(gpui::px(180.))
+            .flex_none()
+            .gap_1()
+            .w(px(200.))
             .h_full()
-            .p_2()
+            .p_3()
+            .pt(px(36.))
+            .overflow_y_scroll()
             .border_r_1()
             .border_color(theme.border)
-            .child(
-                div()
-                    .id("chat-new")
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.card)
-                    .cursor_pointer()
-                    .child("+ New chat")
-                    .on_click(cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.new_chat(cx))),
-            )
-            .children(sessions.into_iter().map(|session| {
+            .child(widgets::button(
+                "chat-new",
+                Some("plus"),
+                "New chat",
+                Kind::Plain,
+                false,
+                theme,
+                cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.new_chat(cx)),
+            ))
+            .children(self.sessions.iter().rev().map(|session| {
                 let id = session.id.clone();
-                let active = current.as_deref() == Some(id.as_str());
-                let title = session.title.clone();
                 let del_id = id.clone();
+                let active = current.as_deref() == Some(id.as_str());
                 div()
                     .flex()
-                    .gap_1()
+                    .flex_none()
                     .items_center()
+                    .rounded_lg()
+                    .when(active, |this| this.bg(theme.accent_soft))
+                    .hover(|s| s.bg(theme.hover))
                     .child(
                         div()
                             .id(format!("session-{id}"))
                             .flex_1()
+                            .min_w_0()
                             .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .overflow_hidden()
-                            .bg(if active { theme.card } else { theme.bg })
-                            .when(active, |this| this.border_1().border_color(theme.accent))
+                            .py_1p5()
+                            .text_sm()
+                            .truncate()
                             .cursor_pointer()
-                            .child(title)
+                            .child(session.title.clone())
                             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
                                 this.open_session(&id, cx)
                             })),
@@ -470,194 +519,694 @@ impl gpui::Render for ChatView {
                     .child(
                         div()
                             .id(format!("session-del-{del_id}"))
-                            .px_1()
+                            .px_2()
                             .cursor_pointer()
-                            .text_color(theme.danger)
+                            .text_color(theme.muted)
                             .child("×")
                             .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
                                 this.delete_session(&del_id, cx)
                             })),
                     )
-            }));
+            }))
+    }
+}
 
-        let message_list = uniform_list("chat-messages", messages.len(), move |range, _w, cx| {
-            let theme = super::theme::Theme::new(cx);
-            range
-                .map(|i| {
-                    let msg = messages[i].clone();
-                    let is_user = msg.role == Role::User;
-                    let copy_text = msg.content.clone();
-                    div()
-                        .w_full()
-                        .px_3()
-                        .py_1()
-                        .flex()
-                        .when(is_user, |this| this.justify_end())
-                        .child(
-                            div()
-                                .max_w(gpui::relative(0.85))
-                                .p_2()
-                                .rounded_md()
-                                .bg(if is_user {
-                                    theme.user_bubble
-                                } else {
-                                    theme.card
-                                })
-                                .border_1()
-                                .border_color(theme.border)
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .text_color(theme.fg)
-                                        .child(msg.content.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .id(format!("copy-{i}"))
-                                                .text_xs()
-                                                .text_color(theme.accent)
-                                                .cursor_pointer()
-                                                .child("Copy")
-                                                .on_click(move |_: &gpui::ClickEvent, _w, cx| {
-                                                    cx.write_to_clipboard(
-                                                        ClipboardItem::new_string(
-                                                            copy_text.clone(),
-                                                        ),
-                                                    );
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted)
-                                                .child(if is_user { "You" } else { "Model" }),
-                                        ),
-                                ),
-                        )
-                })
-                .collect::<Vec<_>>()
+fn styled(inline: &Inline, theme: &Theme) -> StyledText {
+    let highlights: Vec<_> = inline
+        .spans
+        .iter()
+        .map(|(range, style)| {
+            let highlight = match style {
+                Style::Bold => HighlightStyle {
+                    font_weight: Some(FontWeight::BOLD),
+                    ..Default::default()
+                },
+                Style::Code => HighlightStyle {
+                    color: Some(theme.accent),
+                    background_color: Some(theme.accent_soft),
+                    ..Default::default()
+                },
+            };
+            (range.clone(), highlight)
         })
-        .track_scroll(&self.scroll)
-        .h(gpui::px(340.))
-        .w_full()
-        .border_1()
-        .border_color(theme.border)
-        .rounded_md();
+        .collect();
+    StyledText::new(inline.text.clone()).with_highlights(highlights)
+}
 
-        let body = div()
-            .flex()
+fn copy_link(id: impl Into<gpui::ElementId>, text: String, theme: &Theme) -> impl IntoElement {
+    let hover = theme.accent;
+    div()
+        .id(id)
+        .text_xs()
+        .text_color(theme.muted)
+        .cursor_pointer()
+        .hover(move |s| s.text_color(hover))
+        .child("Copy")
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        })
+}
+
+fn reply(message: usize, content: &str, theme: &Theme) -> gpui::Div {
+    let blocks = markdown::parse(content);
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .children(blocks.into_iter().enumerate().map(|(i, block)| {
+            match block {
+                Block::Heading(t) => div()
+                    .text_lg()
+                    .font_weight(FontWeight::BOLD)
+                    .child(styled(&t, theme))
+                    .into_any_element(),
+                Block::Paragraph(t) => div().child(styled(&t, theme)).into_any_element(),
+                Block::Bullet { marker, text } => div()
+                    .flex()
+                    .gap_2()
+                    .pl_2()
+                    .child(div().flex_none().text_color(theme.muted).child(marker))
+                    .child(div().flex_1().min_w_0().child(styled(&text, theme)))
+                    .into_any_element(),
+                Block::Code { language, code } => div()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.card)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .px_3()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(theme.muted)
+                            .child(if language.is_empty() {
+                                "code".to_string()
+                            } else {
+                                language
+                            })
+                            .child(copy_link(
+                                ("code-copy", message * 1000 + i),
+                                code.clone(),
+                                theme,
+                            )),
+                    )
+                    .child(div().p_3().font_family("Menlo").text_sm().child(code))
+                    .into_any_element(),
+            }
+        }))
+}
+
+fn attachment_icon(kind: attach::Kind) -> &'static str {
+    match kind {
+        attach::Kind::Audio => "mic",
+        _ => "clip",
+    }
+}
+
+fn attachment_view(a: &Attachment, theme: &Theme) -> gpui::AnyElement {
+    if a.kind == attach::Kind::Image && a.path.exists() {
+        return gpui::img(a.path.clone())
+            .max_w(px(260.))
+            .max_h(px(200.))
+            .rounded_lg()
+            .into_any_element();
+    }
+    div()
+        .flex()
+        .gap_1()
+        .items_center()
+        .px_2()
+        .py_1()
+        .rounded_lg()
+        .bg(theme.accent_soft)
+        .text_xs()
+        .child(widgets::icon(attachment_icon(a.kind), 13., theme.accent))
+        .child(a.name())
+        .into_any_element()
+}
+
+fn turn(i: usize, m: ChatMsg, theme: &Theme) -> impl IntoElement {
+    let row = div().flex().flex_none().w_full().gap_3();
+    if m.role == Role::User {
+        return row
             .flex_col()
-            .gap_2()
+            .items_end()
+            .gap_1()
+            .children(m.attachments.iter().map(|a| attachment_view(a, theme)))
+            .child(
+                div()
+                    .max_w(gpui::relative(0.85))
+                    .px_4()
+                    .py_2()
+                    .rounded_xl()
+                    .bg(theme.hover)
+                    .child(m.content),
+            );
+    }
+    let content = m.content;
+    let pending = if m.usage.is_some() {
+        "Only thinking, no answer."
+    } else {
+        "Thinking…"
+    };
+    row.child(gpui::img(widgets::APP_ICON).size(px(26.)).flex_none())
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .child(if content.is_empty() {
+                    div().text_color(theme.muted).child(pending)
+                } else {
+                    reply(i, &content, theme)
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .items_center()
+                        .child(copy_link(("chat-copy", i), content, theme))
+                        .children(
+                            m.usage.map(|u| {
+                                div().text_xs().text_color(theme.muted).child(u.summary())
+                            }),
+                        ),
+                ),
+        )
+}
+
+impl ChatView {
+    fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        self.menu = (self.menu != Some(menu)).then_some(menu);
+        if self.menu == Some(Menu::Models)
+            && let Some(library) = &self.library
+        {
+            library.update(cx, |library, cx| library.refresh(cx));
+        }
+        cx.notify();
+    }
+
+    fn model_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let panel = menu_panel(theme);
+        let Some(library) = self.library.clone() else {
+            return panel;
+        };
+        let active = crate::ui::active_model(cx);
+        let (rows, choice) = {
+            let library = library.read(cx);
+            (library.rows.clone(), library.choice.clone())
+        };
+        if rows.is_empty() {
+            return panel.child(menu_hint("No models yet. Get one in Downloads.", theme));
+        }
+        panel.children(rows.into_iter().map(|row| {
+            let id = row.id.clone();
+            let loaded = active
+                .as_deref()
+                .is_some_and(|spec| engine::split_spec(spec).0 == id);
+            let chosen = choice.get(&id).copied();
+            let backends = widgets::segmented(theme).children(
+                [
+                    (None, "spark", "Auto"),
+                    (Some(Backend::Gpu), "gpu", "GPU"),
+                    (Some(Backend::Npu), "npu", "NPU"),
+                    (Some(Backend::Cpu), "cpu", "CPU"),
+                ]
+                .map(|(backend, icon, label)| {
+                    let (id, library) = (id.clone(), library.clone());
+                    widgets::segment(
+                        format!("pick-{id}-{label}"),
+                        icon,
+                        label,
+                        chosen == backend,
+                        theme,
+                        cx.listener(move |_, _: &gpui::ClickEvent, _w, cx| {
+                            library.update(cx, |library, _| match backend {
+                                Some(b) => {
+                                    library.choice.insert(id.clone(), b);
+                                }
+                                None => {
+                                    library.choice.remove(&id);
+                                }
+                            });
+                            cx.notify();
+                        }),
+                    )
+                }),
+            );
+            let (load_id, library) = (id.clone(), library.clone());
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_lg()
+                .when(loaded, |this| this.bg(theme.accent_soft))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_sm().truncate().child(id.clone()))
+                        .child(div().text_xs().text_color(theme.muted).child(row.size)),
+                )
+                .child(backends)
+                .child(widgets::button(
+                    format!("pick-load-{id}"),
+                    None,
+                    if loaded { "Reload" } else { "Load" },
+                    Kind::Primary,
+                    false,
+                    theme,
+                    cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                        this.menu = None;
+                        library.update(cx, |library, cx| library.load_model(load_id.clone(), cx));
+                        cx.notify();
+                    }),
+                ))
+        }))
+    }
+
+    fn preset_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let choices = std::iter::once((None, "No preset".to_string())).chain(
+            self.presets
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (Some(i), p.name.clone())),
+        );
+        menu_panel(theme).children(choices.map(|(choice, name)| {
+            div()
+                .id(format!("preset-{name}"))
+                .px_2()
+                .py_1()
+                .rounded_lg()
+                .text_sm()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.hover))
+                .when(self.selected_preset == choice, |this| {
+                    this.bg(theme.accent_soft)
+                })
+                .child(name)
+                .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                    this.selected_preset = choice;
+                    this.menu = None;
+                    cx.notify();
+                }))
+        }))
+    }
+}
+
+impl ChatView {
+    fn pending_chips(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(self.pending.iter().enumerate().map(|(i, a)| {
+                    widgets::button(
+                        format!("unattach-{i}"),
+                        Some(attachment_icon(a.kind)),
+                        format!("{}  ✕", a.name()),
+                        Kind::Plain,
+                        false,
+                        theme,
+                        cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                            if i < this.pending.len() {
+                                this.pending.remove(i);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                })),
+        )
+    }
+
+    /// The accelerator of the loaded model; a click reloads on another.
+    fn backend_toggle(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let current = crate::ui::active_model(cx).and_then(|spec| engine::split_spec(&spec).1);
+        widgets::segmented(theme).children(
+            [
+                (Backend::Gpu, "GPU"),
+                (Backend::Npu, "NPU"),
+                (Backend::Cpu, "CPU"),
+            ]
+            .map(|(backend, label)| {
+                widgets::segment(
+                    format!("chat-{}", backend.id()),
+                    backend.id(),
+                    label,
+                    current == Some(backend),
+                    theme,
+                    cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                        let loading = this
+                            .library
+                            .as_ref()
+                            .is_some_and(|l| l.read(cx).loading.is_some());
+                        if !loading && !this.state.busy && current != Some(backend) {
+                            this.switch_backend(backend, cx);
+                        }
+                    }),
+                )
+            }),
+        )
+    }
+}
+
+fn menu_panel(theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap_1()
+        .p_2()
+        .rounded_xl()
+        .border_1()
+        .border_color(theme.field_border)
+        .bg(theme.card)
+        .shadow_lg()
+}
+
+fn menu_hint(text: &'static str, theme: &Theme) -> gpui::Div {
+    div().p_2().text_sm().text_color(theme.muted).child(text)
+}
+
+/// Keeps the transcript and composer at a readable width.
+fn column() -> gpui::Div {
+    div().flex().flex_col().w_full().max_w(px(760.)).mx_auto()
+}
+
+impl gpui::Render for ChatView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::new(cx);
+        let messages = self.state.msgs.clone();
+        let busy = self.state.busy;
+        let draft_empty =
+            self.input.read(cx).content().trim().is_empty() && self.pending.is_empty();
+        let (loading, load_error) = self.library.as_ref().map_or((None, None), |l| {
+            let l = l.read(cx);
+            (l.loading.clone(), l.error.clone())
+        });
+        let active = crate::ui::active_model(cx);
+        let (model_icon, model_label) = match active.as_deref().map(engine::split_spec) {
+            _ if loading.is_some() => (
+                "bolt",
+                format!("Loading {}…", loading.clone().unwrap_or_default()),
+            ),
+            Some((id, Some(b))) => (b.id(), format!("{id} · {}", b.label())),
+            Some((id, None)) => ("cube", id.to_string()),
+            None => ("cube", "Choose a model".to_string()),
+        };
+        let preset_label = self
+            .selected_preset
+            .and_then(|i| self.presets.get(i))
+            .map(|p| p.name.clone())
+            .unwrap_or_default();
+        // Waiting for the first words of a reply.
+        let waiting = busy && messages.last().is_none_or(|m| m.role == Role::User);
+        let answered = messages
+            .iter()
+            .any(|m| m.usage.as_ref().map(|u| u.model.as_str()) == active.as_deref());
+        let slow = engine::slow_first_run(loading.is_some(), waiting, active.as_deref(), answered);
+        let hint = if slow {
+            engine::SLOW_FIRST_RUN
+        } else {
+            "Enter to send · Shift+Enter for a new line · Esc to stop · Drop files to attach"
+        };
+        // Stay at the newest message unless the user scrolled up.
+        if messages.len() > self.last_count
+            || (busy && self.scroll.offset().y <= -self.scroll.max_offset().y + px(40.))
+        {
+            self.scroll.scroll_to_bottom();
+        }
+        self.last_count = messages.len();
+
+        let empty = messages.is_empty();
+        let count = messages.len();
+        let transcript = div()
+            .id("chat-messages")
             .flex_1()
-            .p_4()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(
+                column()
+                    .gap_6()
+                    .py_4()
+                    .when(empty, |this| {
+                        this.items_center()
+                            .gap_3()
+                            .pt(px(80.))
+                            .child(gpui::img(widgets::APP_ICON).size(px(72.)))
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("What can I help with?"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.muted)
+                                    .child("Everything runs on this computer."),
+                            )
+                            .child(div().flex().flex_wrap().justify_center().gap_2().children(
+                                STARTERS.map(|starter| {
+                                    widgets::button(
+                                        starter,
+                                        Some("spark"),
+                                        starter,
+                                        Kind::Plain,
+                                        false,
+                                        &theme,
+                                        cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                                            this.input.update(cx, |input, cx| {
+                                                input.set_content(starter, cx)
+                                            });
+                                        }),
+                                    )
+                                }),
+                            ))
+                    })
+                    .children(messages.into_iter().enumerate().map(|(i, m)| {
+                        let retry = !busy && i + 1 == count && m.role == Role::Assistant;
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .gap_1()
+                            .child(turn(i, m, &theme))
+                            .when(retry, |this| {
+                                this.child(div().pl(px(38.)).flex().child(widgets::button(
+                                    "chat-regenerate",
+                                    Some("refresh"),
+                                    "Regenerate",
+                                    Kind::Plain,
+                                    self.sending,
+                                    &theme,
+                                    cx.listener(|this, _: &gpui::ClickEvent, _w, cx| {
+                                        this.regenerate(cx)
+                                    }),
+                                )))
+                            })
+                    })),
+            );
+
+        let send = if busy {
+            widgets::button(
+                "chat-stop",
+                Some("stop"),
+                "",
+                Kind::Danger,
+                self.stopping,
+                &theme,
+                cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.cancel(cx)),
+            )
+            .into_any_element()
+        } else {
+            widgets::button(
+                "chat-send",
+                Some("send"),
+                "",
+                Kind::Primary,
+                draft_empty || self.sending,
+                &theme,
+                cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.send(cx)),
+            )
+            .into_any_element()
+        };
+        let menu = match self.menu {
+            Some(Menu::Models) => Some(self.model_menu(&theme, cx)),
+            Some(Menu::Presets) => Some(self.preset_menu(&theme, cx)),
+            None => None,
+        };
+        let composer = column()
+            .flex_none()
+            .gap_2()
+            .children(menu)
             .child(
                 div()
                     .flex()
+                    .flex_col()
                     .gap_2()
+                    .p_3()
+                    .rounded_2xl()
+                    .border_1()
+                    .border_color(theme.field_border)
+                    .bg(theme.field)
+                    .shadow_md()
+                    .children(self.pending_chips(&theme, cx))
+                    .child(div().w_full().child(self.input.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .items_center()
+                            .child(widgets::button(
+                                "chat-attach",
+                                Some("plus"),
+                                "",
+                                Kind::Plain,
+                                false,
+                                &theme,
+                                cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.browse(cx)),
+                            ))
+                            .child(widgets::button(
+                                "chat-think",
+                                Some("brain"),
+                                "",
+                                if self.thinking {
+                                    Kind::Primary
+                                } else {
+                                    Kind::Plain
+                                },
+                                false,
+                                &theme,
+                                cx.listener(|this, _: &gpui::ClickEvent, _w, cx| {
+                                    this.thinking = !this.thinking;
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(widgets::button(
+                                "chat-preset",
+                                Some("sliders"),
+                                preset_label,
+                                Kind::Plain,
+                                false,
+                                &theme,
+                                cx.listener(|this, _: &gpui::ClickEvent, _w, cx| {
+                                    this.toggle_menu(Menu::Presets, cx)
+                                }),
+                            ))
+                            .child(div().flex_1())
+                            .child(widgets::button(
+                                "chat-model",
+                                Some(model_icon),
+                                model_label,
+                                Kind::Plain,
+                                loading.is_some(),
+                                &theme,
+                                cx.listener(|this, _: &gpui::ClickEvent, _w, cx| {
+                                    this.toggle_menu(Menu::Models, cx)
+                                }),
+                            ))
+                            .child(widgets::button(
+                                "chat-mic",
+                                Some(if self.recording.is_some() {
+                                    "stop"
+                                } else {
+                                    "mic"
+                                }),
+                                if self.recording.is_some() {
+                                    "Stop and send"
+                                } else {
+                                    ""
+                                },
+                                if self.recording.is_some() {
+                                    Kind::Danger
+                                } else {
+                                    Kind::Plain
+                                },
+                                busy && self.recording.is_none(),
+                                &theme,
+                                cx.listener(|this, _: &gpui::ClickEvent, _w, cx| {
+                                    this.toggle_recording(cx)
+                                }),
+                            ))
+                            .child(send),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if slow { theme.warn } else { theme.muted })
+                    .child(hint),
+            );
+
+        let body = div()
+            .id("chat-body")
+            .on_drop(cx.listener(|this, files: &ExternalPaths, _w, cx| {
+                this.attach(files.paths().to_vec(), cx)
+            }))
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap_3()
+            .px_6()
+            .pb_3()
+            .pt(px(36.))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
                     .items_center()
-                    .child(div().text_xl().flex_1().child("Chat"))
-                    .child(pill_button(
+                    .justify_between()
+                    .child(self.backend_toggle(&theme, cx))
+                    .child(widgets::button(
                         "chat-export",
-                        "Export Markdown".into(),
-                        false,
+                        Some("download"),
+                        "Export",
+                        Kind::Plain,
+                        empty,
                         &theme,
                         cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.export_markdown(cx)),
                     )),
             )
-            .when(error.is_some(), |this| {
+            .when_some(self.state.error.clone().or(load_error), |this, e| {
                 this.child(
-                    div()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.danger)
-                        .bg(theme.danger_bg)
-                        .text_color(theme.danger)
-                        .child(error.clone().unwrap_or_default()),
+                    column()
+                        .flex_none()
+                        .child(widgets::error_banner(&e, &theme)),
                 )
             })
-            .child(message_list)
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(pill_button(
-                        "chat-model",
-                        format!("Model: {model_label}"),
-                        false,
-                        &theme,
-                        cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.cycle_model(cx)),
-                    ))
-                    .child(pill_button(
-                        "chat-preset",
-                        format!("Preset: {preset_label}"),
-                        false,
-                        &theme,
-                        cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.cycle_preset(cx)),
-                    ))
-                    .when(busy, |this| {
-                        this.child(pill_button(
-                            "chat-stop",
-                            if self.stopping {
-                                "Stopping…".into()
-                            } else {
-                                "Stop".into()
-                            },
-                            self.stopping,
-                            &theme,
-                            cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.cancel(cx)),
-                        ))
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().flex_1().child(self.input.clone()))
-                    .child(pill_button(
-                        "chat-send",
-                        if busy {
-                            "Generating…".into()
-                        } else {
-                            "Send".into()
-                        },
-                        busy || draft_empty,
-                        &theme,
-                        cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.send(cx)),
-                    )),
-            )
-            .when(tps.is_some(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(format!("{:.1} tok/s", tps.unwrap_or(0.0))),
-                )
-            })
-            .when(notice.is_some(), |this| {
-                this.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted)
-                        .child(notice.clone().unwrap_or_default()),
-                )
-            });
+            .child(transcript)
+            .children(self.notice.clone().map(|n| {
+                column()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .child(n)
+            }))
+            .child(composer);
 
         div()
             .id("chat-view")
             .flex()
             .size_full()
             .text_color(theme.fg)
-            .child(sidebar)
+            .child(self.history_list(&theme, cx))
             .child(body)
     }
 }
@@ -665,6 +1214,41 @@ impl gpui::Render for ChatView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    async fn a_failed_regenerate_keeps_the_old_answer(cx: &mut gpui::TestAppContext) {
+        let view = cx.new(ChatView::new);
+        let dir = tempfile::tempdir().unwrap();
+        // Nothing listens on port 1, so the turn cannot start.
+        std::fs::write(dir.path().join("config.toml"), "port = 1\nmodel = \"m\"\n").unwrap();
+        let msgs = vec![
+            ChatMsg {
+                role: Role::User,
+                content: "q".into(),
+                attachments: Vec::new(),
+                usage: None,
+            },
+            ChatMsg {
+                role: Role::Assistant,
+                content: "a".into(),
+                attachments: Vec::new(),
+                usage: None,
+            },
+        ];
+        view.update(cx, |view, cx| {
+            view.cmds = Ok(ChatCmds {
+                state_dir: dir.path().to_path_buf(),
+                env_model: None,
+            });
+            view.state.msgs = msgs.clone();
+            view.regenerate(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.state.msgs, msgs);
+            assert!(view.state.error.is_some());
+        });
+    }
     use crate::chat_state::ChatMsg;
 
     fn test_cmds(dir: &std::path::Path) -> ChatCmds {
@@ -677,6 +1261,8 @@ mod tests {
     #[gpui::test]
     async fn send_without_server_sets_error_and_keeps_input(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
+        // Port 1: the developer's own server may hold the default port.
+        std::fs::write(dir.path().join("config.toml"), "port = 1\n").unwrap();
         let view = cx.new(|cx| ChatView::with_cmds(Ok(test_cmds(dir.path())), cx));
         view.update(cx, |view, cx| {
             view.input
@@ -700,31 +1286,34 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_failed_send_keeps_the_attached_files(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("note.txt");
+        std::fs::write(&file, "hi").unwrap();
+        std::fs::write(dir.path().join("config.toml"), "port = 1\nmodel = \"m\"\n").unwrap();
+        let view = cx.new(|cx| ChatView::with_cmds(Ok(test_cmds(dir.path())), cx));
+        view.update(cx, |view, cx| {
+            view.attach(vec![file.clone(), file.clone()], cx);
+            view.send(cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.pending.len(), 1);
+            assert!(view.state.error.is_some());
+        });
+    }
+
+    #[gpui::test]
     async fn new_chat_clears_messages(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let view = cx.new(|cx| ChatView::with_cmds(Ok(test_cmds(dir.path())), cx));
         view.update(cx, |view, cx| {
-            view.state.start_turn(0, "hi".into());
+            view.state.start_turn(0, "hi".into(), Vec::new());
             view.new_chat(cx);
         });
         view.read_with(cx, |view, _| {
             assert!(view.state.msgs.is_empty());
             assert_eq!(view.current_session, None);
-        });
-    }
-
-    #[gpui::test]
-    async fn cycle_model_rotates_through_default_and_models(cx: &mut gpui::TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let view = cx.new(|cx| ChatView::with_cmds(Ok(test_cmds(dir.path())), cx));
-        view.update(cx, |view, cx| {
-            view.models = vec!["a".into(), "b".into()];
-            view.cycle_model(cx);
-            assert_eq!(view.selected_model.as_deref(), Some("a"));
-            view.cycle_model(cx);
-            assert_eq!(view.selected_model.as_deref(), Some("b"));
-            view.cycle_model(cx);
-            assert_eq!(view.selected_model, None);
         });
     }
 
@@ -736,6 +1325,8 @@ mod tests {
             view.state.msgs.push(ChatMsg {
                 role: Role::User,
                 content: "hello".into(),
+                attachments: Vec::new(),
+                usage: None,
             });
             view.autosave(cx);
         });
@@ -762,6 +1353,8 @@ mod tests {
             view.state.msgs.push(ChatMsg {
                 role: Role::User,
                 content: "hi".into(),
+                attachments: Vec::new(),
+                usage: None,
             });
             view.export_markdown(cx);
         });

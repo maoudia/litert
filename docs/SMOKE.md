@@ -21,8 +21,7 @@ One line per item; check it off as you go.
 - [ ] Launch the installed app. Bad: Gatekeeper blocks — unsigned ad-hoc
   default, right-click → Open (README documents the workaround).
 - [ ] The brand icon renders in the dock and the window. Bad: generic icon.
-- [ ] Server, Chat, Models and Settings all render with the dark theme; no
-  blank pane. Bad: panic, missing view or unstyled/wrong-sized text fields.
+- [ ] Every sidebar page renders in both Light and Dark; no blank pane. Bad: panic, missing view or unstyled/wrong-sized text fields.
 - [ ] Launch the app twice: the second launch exits quietly (exclusive
   `~/.lmkit/studio.lock`; it does not open a second window or focus the
   first). Bad: a second window or a crash.
@@ -41,12 +40,18 @@ One line per item; check it off as you go.
   `lmkit-studio-<target>.tar.gz` on macOS/Linux, `.zip` on Windows and
   `lmkit-studio-x86_64.flatpak`. Bad: a job red on one of those spots.
 
-## Server view (M2)
+## Status, Server and Logs
 
 - [ ] Start the server with the real `litert-lm`, then stop it. Bad: buttons
   dead, or the process lingers after Stop.
-- [ ] The status card shows the binary and its source. Bad: wrong/blank
-  binary path or source label.
+- [ ] Server page shows the binary and its source, and Copy puts an endpoint
+  URL on the clipboard. Bad: wrong or blank values.
+- [ ] Change the port and Save: a running server restarts on it. Bad: the old
+  port still answers, or other `config.toml` keys are lost.
+- [ ] After a chat, Status shows its tokens and a filled hour cell; the trash
+  button asks before clearing. Bad: zeros, or cleared on the first click.
+- [ ] Turn "Start the server when the app opens" on, stop the server, relaunch.
+  Bad: the server stays stopped.
 - [ ] The log tail refreshes (button and live follow every second). Bad:
   stale logs after a refresh.
 - [ ] Type a filter in the log box and switch levels ALL/INFO/WARN/ERROR.
@@ -63,29 +68,45 @@ One line per item; check it off as you go.
   text discarded.
 - [ ] Switch tab mid-stream: the conversation and the in-progress turn
   survive the switch. Bad: the stream or conversation resets.
-- [ ] The model picker lists the server's models and cycles default/registered
-  models. Bad: empty picker while the server is up (server down = "default
-  (config)", expected).
+- [ ] The model picker lists installed models; Load on a chosen backend shows
+  "Loading…" then the model name. Bad: empty list, or the button stays busy.
 - [ ] Enter sends; Shift+Enter inserts a newline in the multiline composer.
   Bad: inverted, or newline submits.
-- [ ] Preset picker cycles "No preset" and the system-prompt presets
+- [ ] Preset menu offers "No preset" and the system-prompt presets
   (`~/.lmkit/presets.toml`, with built-in defaults). Bad: no effect on the
   request system prompt.
-- [ ] Tokens/sec appears after a completed turn. Bad: absent or NaN.
+- [ ] A reply with a list and a code block renders as such, and the code Copy
+  works. Bad: raw markdown markers.
+- [ ] A completed reply shows the accelerator, prefill and decode tok/s and
+  first-token time. Bad: absent or NaN.
+- [ ] Attach an image and a text file (`+` and drag and drop), send. Bad: the
+  model ignores them, or a failed send drops them.
+- [ ] Press the mic, speak, press stop: macOS asks for the microphone once,
+  then the clip is sent and answered. Bad: no prompt, or a silent clip.
+- [ ] Turn Think on: the reply reports thinking tokens. Bad: no difference.
+- [ ] Loading a model, and the first NPU reply, show the "first run on NPU
+  is slower" line. Bad: a silent wait, or the line stays after the reply.
+- [ ] GPU, NPU and CPU above the chat reload the model. Bad: the highlight and
+  the next reply's label disagree.
+- [ ] Regenerate replaces the last reply; with the server stopped it keeps the
+  old one and shows an error. Bad: the old reply vanishes.
 - [ ] Copy on a message puts its text on the clipboard. Bad: nothing copied.
 - [ ] Export Markdown writes `<title>.md` into `~/Downloads` (fallback:
   state dir) and the notice names the path. Bad: no file or wrong content.
 - [ ] Start a turn, then `New chat` and send another: the first session is
   listed in the sidebar, survives an app restart, opens with its messages,
   and deletes cleanly. Bad: session lost, duplicated, or restart crashes.
-- [ ] Keyboard shortcuts: Cmd/Ctrl+1…4 switch tabs, Cmd/Ctrl+N new chat,
+- [ ] Keyboard shortcuts: Cmd/Ctrl+1…5 switch tabs, Cmd/Ctrl+N new chat,
   Cmd/Ctrl+K focus chat input, Left/Right/Home/End move between tabs or the
   caret in a text field. Bad: focus stuck or tab not activated.
 
-## Models + Settings (M4)
+## Models, Downloads, Integrations and Settings
 
 - [ ] Registry round-trip against the real registry: list → import → rename →
   delete. Bad: any step errors, or `litert-lm` raw output is wrong.
+- [ ] Downloads opens on the ≤ 1 GB filter; Get shows a rising percentage, then imports the model. Bad: nothing
+  appears in Models.
+- [ ] Each Integrations command runs in a terminal. Bad: connection error.
 - [ ] Settings save → the CLI sees the same `config.toml` (single source of
   truth, `~/.lmkit/config.toml`). Bad: CLI ignores a studio-saved change.
 - [ ] Broken-config error path: with a malformed `config.toml`, the editor

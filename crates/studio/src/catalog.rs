@@ -1,0 +1,305 @@
+//! LiteRT models published on Hugging Face (`litert-community`), narrowed to
+//! files this computer can run. Parsing and filtering are pure.
+
+use serde_json::Value;
+
+const API: &str = "https://huggingface.co/api/models";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repo {
+    pub id: String,
+    pub downloads: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogFile {
+    pub repo: String,
+    pub file: String,
+    pub size: u64,
+    pub downloads: u64,
+}
+
+/// Vendor accelerator a build targets. NVIDIA is a GPU one (TensorRT RTX).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Npu {
+    Nvidia,
+    Apple,
+    Intel,
+    Qualcomm,
+    MediaTek,
+    Tensor,
+}
+
+impl Npu {
+    pub const ALL: [Npu; 6] = [
+        Npu::Nvidia,
+        Npu::Apple,
+        Npu::Intel,
+        Npu::Qualcomm,
+        Npu::MediaTek,
+        Npu::Tensor,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Npu::Nvidia => "NVIDIA RTX",
+            Npu::Apple => "Apple",
+            Npu::Intel => "Intel",
+            Npu::Qualcomm => "Qualcomm",
+            Npu::MediaTek => "MediaTek",
+            Npu::Tensor => "Google Tensor",
+        }
+    }
+}
+
+/// `None` for the portable CPU/GPU builds.
+pub fn npu(file: &str) -> Option<Npu> {
+    let f = file.to_lowercase();
+    let has = |keys: &[&str]| keys.iter().any(|k| f.contains(k));
+    if has(&["coreai"]) {
+        Some(Npu::Apple)
+    } else if has(&["intel"]) {
+        Some(Npu::Intel)
+    } else if has(&["qualcomm", ".sm8", "_sm8"]) {
+        Some(Npu::Qualcomm)
+    } else if has(&["mediatek", "_mt6"]) {
+        Some(Npu::MediaTek)
+    } else if has(&["tensor_g"]) {
+        Some(Npu::Tensor)
+    } else {
+        None
+    }
+}
+
+/// TensorRT RTX has no file names of its own: it accelerates the portable
+/// build of the repo Google names for it.
+fn for_vendor(f: &CatalogFile, vendor: Npu) -> bool {
+    match vendor {
+        Npu::Nvidia => f.repo.ends_with("/gemma-4-26B-A4B-it-litert-lm") && npu(&f.file).is_none(),
+        _ => npu(&f.file) == Some(vendor),
+    }
+}
+
+/// A model file for some computer: browser and uncompiled builds load nowhere.
+pub fn listed(file: &str) -> bool {
+    let f = file.to_lowercase();
+    f.ends_with(".litertlm") && !f.contains("web") && !f.contains("uncompiled")
+}
+
+/// Android and other vendors' chip builds never load here.
+pub fn runnable(file: &str) -> bool {
+    listed(file)
+        && match npu(file) {
+            None => true,
+            Some(Npu::Apple) => cfg!(target_os = "macos"),
+            Some(_) => false,
+        }
+}
+
+/// Speech, embedding and OCR models cannot chat.
+pub fn is_chat(repo: &str) -> bool {
+    let r = repo.to_lowercase();
+    let other = [
+        "embed", "tts", "asr", "parakeet", "kokoro", "whisper", "ocr", "rerank",
+    ];
+    !other.iter().any(|k| r.contains(k))
+}
+
+/// Registry id for an imported file: its name without extension, tidied.
+pub fn registry_id(file: &str) -> String {
+    file.trim_end_matches(".litertlm")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Repos that hold at least one runnable file, in the API's order.
+pub fn parse_repos(json: &Value) -> Vec<Repo> {
+    json.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| {
+            m["siblings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|s| s["rfilename"].as_str().is_some_and(listed))
+        })
+        .filter_map(|m| {
+            Some(Repo {
+                id: m["id"].as_str()?.to_string(),
+                downloads: m["downloads"].as_u64().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+pub fn parse_files(repo: &Repo, tree: &Value) -> Vec<CatalogFile> {
+    tree.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            let file = f["path"].as_str().filter(|p| listed(p))?;
+            Some(CatalogFile {
+                repo: repo.id.clone(),
+                file: file.to_string(),
+                size: f["size"].as_u64()?,
+                downloads: repo.downloads,
+            })
+        })
+        .collect()
+}
+
+pub fn filter<'a>(
+    files: &'a [CatalogFile],
+    needle: &str,
+    max_bytes: Option<u64>,
+    chat_only: bool,
+    vendor: Option<Npu>,
+) -> Vec<&'a CatalogFile> {
+    let needle = needle.to_lowercase();
+    files
+        .iter()
+        .filter(|f| match vendor {
+            None => runnable(&f.file),
+            Some(v) => for_vendor(f, v),
+        })
+        .filter(|f| max_bytes.is_none_or(|max| f.size <= max))
+        .filter(|f| !chat_only || is_chat(&f.repo))
+        .filter(|f| {
+            needle.is_empty()
+                || f.repo.to_lowercase().contains(&needle)
+                || f.file.to_lowercase().contains(&needle)
+        })
+        .collect()
+}
+
+fn get(url: &str) -> Result<Value, String> {
+    ureq::get(url)
+        .call()
+        .map_err(|e| format!("Hugging Face unreachable: {e}"))?
+        .body_mut()
+        .read_json()
+        .map_err(|e| format!("unreadable Hugging Face response: {e}"))
+}
+
+pub fn fetch_repos() -> Result<Vec<Repo>, String> {
+    let url =
+        format!("{API}?author=litert-community&full=true&limit=1000&sort=downloads&direction=-1");
+    Ok(parse_repos(&get(&url)?))
+}
+
+pub fn fetch_files(repo: &Repo) -> Result<Vec<CatalogFile>, String> {
+    let url = format!("{API}/{}/tree/main", repo.id);
+    Ok(parse_files(repo, &get(&url)?))
+}
+
+/// Bytes `litert-lm` has on disk for `repo`: it streams into
+/// `downloading/`, then moves the file into its Hugging Face cache.
+pub fn fetched_bytes(cli_base: &std::path::Path, repo: &str) -> u64 {
+    [
+        cli_base.join("downloading"),
+        cli_base.join("cache").join("huggingface").join(repo),
+    ]
+    .iter()
+    .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten())
+    .filter_map(|entry| entry.ok()?.metadata().ok())
+    .filter(|meta| meta.is_file())
+    .map(|meta| meta.len())
+    .sum()
+}
+
+/// `$LITERT_LM_DIR`, else `~/.litert-lm`.
+pub fn cli_base() -> Option<std::path::PathBuf> {
+    std::env::var_os("LITERT_LM_DIR")
+        .map(Into::into)
+        .or_else(|| {
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+            Some(std::path::PathBuf::from(home).join(".litert-lm"))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_vendor_filter_shows_only_that_npu() {
+        let file = |file: &str| CatalogFile {
+            repo: "o/r".into(),
+            file: file.into(),
+            size: 1,
+            downloads: 0,
+        };
+        let files = [
+            file("m.litertlm"),
+            file("m_intel_LNL.litertlm"),
+            file("m_q4.sm8750.litertlm"),
+            file("m_Google_Tensor_G5.litertlm"),
+        ];
+        let names = |v| {
+            filter(&files, "", None, false, v)
+                .iter()
+                .map(|f| f.file.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(None), ["m.litertlm"]);
+        assert_eq!(names(Some(Npu::Intel)), ["m_intel_LNL.litertlm"]);
+        assert_eq!(names(Some(Npu::Qualcomm)), ["m_q4.sm8750.litertlm"]);
+        assert_eq!(names(Some(Npu::Tensor)), ["m_Google_Tensor_G5.litertlm"]);
+        assert!(names(Some(Npu::Nvidia)).is_empty());
+    }
+
+    #[test]
+    fn progress_counts_the_repo_cache_files() {
+        let base = tempfile::tempdir().unwrap();
+        assert_eq!(fetched_bytes(base.path(), "o/r"), 0);
+        let dir = base.path().join("cache/huggingface/o/r");
+        std::fs::create_dir_all(&dir).unwrap();
+        let partial = base.path().join("downloading");
+        std::fs::create_dir_all(&partial).unwrap();
+        std::fs::write(partial.join("tmpabc"), [0; 7]).unwrap();
+        assert_eq!(fetched_bytes(base.path(), "o/r"), 7);
+        std::fs::rename(partial.join("tmpabc"), dir.join("model")).unwrap();
+        assert_eq!(fetched_bytes(base.path(), "o/r"), 7);
+    }
+    use serde_json::json;
+
+    #[test]
+    fn keeps_only_files_this_machine_can_run() {
+        assert!(runnable("gemma.litertlm"));
+        for f in [
+            "g_Google_Tensor_G5.litertlm",
+            "g_Qualcomm_SM8550.litertlm",
+            "g-web.litertlm",
+            "g_intel_PTL.litertlm",
+            "readme.md",
+        ] {
+            assert!(!runnable(f), "{f}");
+        }
+    }
+
+    #[test]
+    fn parses_and_filters_the_catalog() {
+        let repos = parse_repos(&json!([
+            {"id": "c/Small", "downloads": 9, "siblings": [{"rfilename": "a.litertlm"}]},
+            {"id": "c/Android", "siblings": [{"rfilename": "a_Qualcomm_X.litertlm"}]},
+        ]));
+        // Vendor builds stay listed for the NPU filter.
+        assert_eq!(repos.len(), 2);
+        let files = parse_files(
+            &repos[0],
+            &json!([{"path": "a.litertlm", "size": 500}, {"path": "b.litertlm", "size": 5000}]),
+        );
+        assert_eq!(filter(&files, "", Some(1000), true, None).len(), 1);
+        assert_eq!(filter(&files, "B.LITERT", None, true, None).len(), 1);
+        assert!(!is_chat("c/embeddinggemma"));
+        assert_eq!(registry_id("Qwen3_0.6B.litertlm"), "qwen3-0.6b");
+    }
+}

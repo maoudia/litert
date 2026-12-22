@@ -10,8 +10,8 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, GlobalElementId, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, SharedString, Style,
-    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, hsla, point,
-    prelude::*, px, relative, rgb, rgba, size, white,
+    TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, actions, div, fill, point,
+    prelude::*, px, relative, rgba, size,
 };
 use unicode_segmentation::*;
 
@@ -50,6 +50,9 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
     multiline: bool,
+    masked: bool,
+    /// No frame of its own: the container draws it.
+    pub bare: bool,
 }
 
 /// Events notified by the text input to its owning view.
@@ -85,6 +88,16 @@ impl TextInput {
             last_bounds: None,
             is_selecting: false,
             multiline,
+            masked: false,
+            bare: false,
+        }
+    }
+
+    /// A single-line input that shows bullets (tokens, passwords).
+    pub fn new_masked(placeholder: &str, cx: &mut Context<Self>) -> Self {
+        Self {
+            masked: true,
+            ..Self::build(placeholder, false, cx)
         }
     }
 
@@ -227,6 +240,9 @@ impl TextInput {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
@@ -234,6 +250,9 @@ impl TextInput {
         }
     }
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        if self.masked {
+            return;
+        }
         if !self.selected_range.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
@@ -270,12 +289,15 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        index_for_point(
+        let index = index_for_point(
             &self.last_layout,
             point(position.x - bounds.left(), position.y - bounds.top()),
             self.last_line_height,
-        )
-        .min(self.content.len())
+        );
+        if self.masked {
+            return unmask_offset(&self.content, index);
+        }
+        index.min(self.content.len())
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -642,6 +664,21 @@ struct PrepaintState {
     selection: Vec<PaintQuad>,
 }
 
+const BULLET: &str = "•";
+
+/// Content byte offset → byte offset in the bullet string.
+fn mask_offset(content: &str, offset: usize) -> usize {
+    content[..offset].chars().count() * BULLET.len()
+}
+
+/// Byte offset in the bullet string → content byte offset.
+fn unmask_offset(content: &str, masked: usize) -> usize {
+    content
+        .char_indices()
+        .nth(masked / BULLET.len())
+        .map_or(content.len(), |(i, _)| i)
+}
+
 impl Element for TextElement {
     type RequestLayoutState = ();
     type PrepaintState = PrepaintState;
@@ -680,12 +717,23 @@ impl Element for TextElement {
         let input = self.input.read(cx);
         let content = input.content.clone();
         let layout_text = content.clone();
-        let selected_range = input.selected_range.clone();
-        let cursor = input.cursor_offset();
+        let mut selected_range = input.selected_range.clone();
+        let mut cursor = input.cursor_offset();
+        let masked = input.masked && !content.is_empty();
+        if masked {
+            selected_range = mask_offset(&content, selected_range.start)
+                ..mask_offset(&content, selected_range.end);
+            cursor = mask_offset(&content, cursor);
+        }
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), hsla(0., 0., 0., 0.2))
+            (
+                input.placeholder.clone(),
+                super::theme::Theme::new(cx).muted.opacity(0.6),
+            )
+        } else if masked {
+            (BULLET.repeat(content.chars().count()).into(), style.color)
         } else {
             (content, style.color)
         };
@@ -698,7 +746,7 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref() {
+        let runs = if let Some(marked_range) = input.marked_range.as_ref().filter(|_| !masked) {
             vec![
                 TextRun {
                     len: marked_range.start,
@@ -836,7 +884,14 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .bg(rgb(0xeeeeee))
+            .when(!self.bare, |this| {
+                let theme = super::theme::Theme::new(cx);
+                this.border_1()
+                    .border_color(theme.field_border)
+                    .bg(theme.field)
+                    .rounded_md()
+            })
+            .text_color(super::theme::fg(cx))
             .line_height(px(24.))
             .text_size(px(14.))
             .child(
@@ -846,7 +901,6 @@ impl Render for TextInput {
                     ))
                     .w_full()
                     .p(px(4.))
-                    .bg(white())
                     .child(TextElement { input: cx.entity() }),
             )
     }
@@ -861,6 +915,18 @@ impl Focusable for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_offsets_roundtrip_multibyte() {
+        let text = "a€b";
+        for (i, _) in text.char_indices() {
+            assert_eq!(unmask_offset(text, mask_offset(text, i)), i);
+        }
+        assert_eq!(
+            unmask_offset(text, mask_offset(text, text.len())),
+            text.len()
+        );
+    }
 
     #[gpui::test]
     async fn multiline_insert_newline_adds_line_break(cx: &mut gpui::TestAppContext) {

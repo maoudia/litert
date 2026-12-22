@@ -31,10 +31,14 @@ mod tests {
                 ChatMsg {
                     role: Role::User,
                     content: "Hi".into(),
+                    attachments: Vec::new(),
+                    usage: None,
                 },
                 ChatMsg {
                     role: Role::Assistant,
                     content: "Hello".into(),
+                    attachments: Vec::new(),
+                    usage: None,
                 },
             ],
         };

@@ -1,0 +1,325 @@
+//! Shared look: embedded line icons, buttons, cards, badges, segments.
+
+use std::borrow::Cow;
+
+use gpui::{
+    App, AssetSource, ClickEvent, Div, FontWeight, Hsla, SharedString, Svg, Window, div,
+    prelude::*, px, svg,
+};
+
+use super::theme::Theme;
+
+/// 24×24 stroke icons drawn for this app.
+const ICONS: &[(&str, &str)] = &[
+    (
+        "gauge",
+        r#"<path d="M4 18a9 9 0 1 1 16 0"/><path d="M12 14l4-5"/><circle cx="12" cy="14" r="1.5"/>"#,
+    ),
+    (
+        "logs",
+        r#"<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h5"/>"#,
+    ),
+    (
+        "chat",
+        r#"<path d="M4 6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H10l-6 4z"/><path d="M8 8h8M8 12h5"/>"#,
+    ),
+    (
+        "cube",
+        r#"<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/>"#,
+    ),
+    (
+        "sliders",
+        r#"<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>"#,
+    ),
+    (
+        "cpu",
+        r#"<rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/>"#,
+    ),
+    (
+        "gpu",
+        r#"<rect x="2" y="7" width="20" height="11" rx="2"/><circle cx="9" cy="12.5" r="3"/><path d="M15 11h4M15 14h4M5 18v3M11 18v3"/>"#,
+    ),
+    (
+        "npu",
+        r#"<circle cx="12" cy="12" r="3"/><circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="5" cy="19" r="2"/><circle cx="19" cy="19" r="2"/><path d="M6.5 6.5l3.4 3.4M17.5 6.5l-3.4 3.4M6.5 17.5l3.4-3.4M17.5 17.5l-3.4-3.4"/>"#,
+    ),
+    (
+        "spark",
+        r#"<path d="M12 3l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/><path d="M19 17v4M17 19h4"/>"#,
+    ),
+    ("bolt", r#"<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>"#),
+    ("eject", r#"<path d="M12 5l8 10H4z"/><path d="M4 19h16"/>"#),
+    ("play", r#"<path d="M7 4l13 8-13 8z"/>"#),
+    (
+        "stop",
+        r#"<rect x="6" y="6" width="12" height="12" rx="2"/>"#,
+    ),
+    (
+        "refresh",
+        r#"<path d="M20 11a8 8 0 0 0-14-5L4 8M4 4v4h4M4 13a8 8 0 0 0 14 5l2-2M20 20v-4h-4"/>"#,
+    ),
+    (
+        "sun",
+        r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/>"#,
+    ),
+    (
+        "moon",
+        r#"<path d="M20 14.5A8.5 8.5 0 0 1 9.500 4a8.5 8.5 0 1 0 10.5 10.500z"/>"#,
+    ),
+    (
+        "monitor",
+        r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>"#,
+    ),
+    (
+        "folder",
+        r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#,
+    ),
+    ("download", r#"<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>"#),
+    (
+        "more",
+        r#"<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>"#,
+    ),
+    (
+        "plug",
+        r#"<path d="M9 7V3M15 7V3M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/>"#,
+    ),
+    (
+        "server",
+        r#"<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>"#,
+    ),
+    (
+        "trash",
+        r#"<path d="M4 7h16M10 7V4h4v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>"#,
+    ),
+    (
+        "copy",
+        r#"<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>"#,
+    ),
+    (
+        "code",
+        r#"<path d="M8 6l-6 6 6 6M16 6l6 6-6 6M14 4l-4 16"/>"#,
+    ),
+    (
+        "terminal",
+        r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M12 15h5"/>"#,
+    ),
+    (
+        "braces",
+        r#"<path d="M9 4c-4 0 0 8-5 8 5 0 1 8 5 8M15 4c4 0 0 8 5 8-5 0-1 8-5 8"/>"#,
+    ),
+    (
+        "link",
+        r#"<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>"#,
+    ),
+    (
+        "asterisk",
+        r#"<path d="M12 3v18M4 7.500l16 9M20 7.5l-16 9"/>"#,
+    ),
+    (
+        "clip",
+        r#"<path d="M20 11l-8 8a5 5 0 0 1-7-7l9-9a3.500 3.500 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/>"#,
+    ),
+    (
+        "mic",
+        r#"<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>"#,
+    ),
+    (
+        "brain",
+        r#"<path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 0V6a3 3 0 0 0-3-2zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 0"/>"#,
+    ),
+    ("plus", r#"<path d="M12 5v14M5 12h14"/>"#),
+    ("send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#),
+];
+
+/// The desktop icon, reused inside the window.
+pub const APP_ICON: &str = "app-icon.png";
+
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path == APP_ICON {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "../../icons/128x128@2x.png"
+            ))));
+        }
+        Ok(ICONS.iter().find(|(name, _)| path == *name).map(|(_, body)| {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
+            );
+            Cow::Owned(svg.into_bytes())
+        }))
+    }
+
+    fn list(&self, _path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(ICONS.iter().map(|(name, _)| (*name).into()).collect())
+    }
+}
+
+pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
+    svg()
+        .path(name)
+        .size(px(size))
+        .flex_none()
+        .text_color(color)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Primary,
+    Plain,
+    Danger,
+}
+
+pub fn button(
+    id: impl Into<SharedString>,
+    icon_name: Option<&'static str>,
+    label: impl Into<SharedString>,
+    kind: Kind,
+    disabled: bool,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let (bg, fg, border) = match kind {
+        Kind::Primary => (theme.accent, theme.on_accent, theme.accent),
+        Kind::Plain => (theme.card, theme.fg, theme.border),
+        Kind::Danger => (theme.danger_bg, theme.danger, theme.danger_bg),
+    };
+    let label: SharedString = label.into();
+    let id: SharedString = id.into();
+    let selector = id.to_string();
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .px_3()
+        .py_1()
+        .rounded_lg()
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_color(fg)
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .when_some(icon_name, |this, name| this.child(icon(name, 15., fg)))
+        .when(!label.is_empty(), |this| this.child(label))
+        .when(disabled, |this| this.opacity(0.45))
+        .when(!disabled, |this| {
+            this.cursor_pointer()
+                .hover(|s| s.opacity(0.85))
+                .on_click(on_click)
+        })
+}
+
+/// One cell of a segmented control.
+pub fn segment(
+    id: impl Into<SharedString>,
+    icon_name: &'static str,
+    label: impl Into<SharedString>,
+    active: bool,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let fg = if active { theme.accent } else { theme.muted };
+    let id: SharedString = id.into();
+    let selector = id.to_string();
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .debug_selector(move || selector)
+        .flex()
+        .items_center()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(fg)
+        .when(active, |this| this.bg(theme.accent_soft))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.hover))
+        .child(icon(icon_name, 14., fg))
+        .when(!label.is_empty(), |this| this.child(label))
+        .on_click(on_click)
+}
+
+pub fn segmented(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .gap_0p5()
+        .p_0p5()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.bg)
+}
+
+pub fn card(theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .p_4()
+        .gap_3()
+        .rounded_xl()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.card)
+}
+
+pub fn badge(label: impl Into<SharedString>, fg: Hsla, bg: Hsla) -> Div {
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .px_2()
+        .rounded_full()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(fg)
+        .bg(bg)
+        .child(label.into())
+}
+
+/// Small grey section title above a card.
+pub fn section(title: &'static str, detail: impl Into<SharedString>, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .gap_2()
+        .items_baseline()
+        .text_color(theme.muted)
+        .child(div().text_xs().font_weight(FontWeight::BOLD).child(title))
+        .child(div().text_xs().child(detail.into()))
+}
+
+pub fn page_title(title: &'static str) -> Div {
+    div().text_2xl().font_weight(FontWeight::BOLD).child(title)
+}
+
+pub fn error_banner(message: &str, theme: &Theme) -> Div {
+    div()
+        .p_3()
+        .rounded_lg()
+        .bg(theme.danger_bg)
+        .text_sm()
+        .text_color(theme.danger)
+        .child(message.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_is_served_as_svg() {
+        for (name, _) in ICONS {
+            let bytes = Assets.load(name).unwrap().expect(name);
+            assert!(bytes.starts_with(b"<svg"));
+        }
+        assert!(Assets.load("nope").unwrap().is_none());
+    }
+}

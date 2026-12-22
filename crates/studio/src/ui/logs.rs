@@ -3,24 +3,31 @@
 
 use std::time::Duration;
 
-use gpui::{
-    Context, Entity, ScrollStrategy, UniformListScrollHandle, Window, div, prelude::*, px,
-    uniform_list,
-};
+use std::collections::HashSet;
+
+use gpui::{ClipboardItem, Context, Entity, ScrollHandle, Window, div, prelude::*, px};
 
 use crate::ServerCmds;
-use crate::logfilter::filter_lines;
+use crate::logfilter::{Entry, Level, entries};
 use crate::ui::text_input::TextInput;
+use crate::ui::theme::Theme;
+use crate::ui::widgets::{self, Kind};
 
 pub struct LogView {
     cmds: Option<ServerCmds>,
     pub raw: String,
-    pub level: Option<String>,
+    pub level: Option<Level>,
+    /// Entries whose full text is shown.
+    open: HashSet<usize>,
     pub error: Option<String>,
     needle_input: Entity<TextInput>,
-    scroll: UniformListScrollHandle,
+    scroll: ScrollHandle,
     polling_started: bool,
 }
+
+// shortcut: only the newest lines are laid out; virtualise with variable row
+// heights if people need to scroll further back.
+const SHOWN: usize = 400;
 
 const LEVELS: [&str; 4] = ["ALL", "INFO", "WARN", "ERROR"];
 
@@ -31,9 +38,10 @@ impl LogView {
             cmds,
             raw: String::new(),
             level: None,
+            open: HashSet::new(),
             error: None,
             needle_input,
-            scroll: UniformListScrollHandle::new(),
+            scroll: ScrollHandle::new(),
             polling_started: false,
         }
     }
@@ -97,49 +105,105 @@ impl LogView {
         .detach();
     }
 
-    fn set_level(&mut self, level: Option<String>, cx: &mut Context<Self>) {
+    fn set_level(&mut self, level: Option<Level>, cx: &mut Context<Self>) {
         self.level = level;
+        self.open.clear();
         cx.notify();
     }
 
-    fn visible_lines(&self, cx: &Context<Self>) -> Vec<String> {
+    fn visible(&self, cx: &Context<Self>) -> Vec<Entry> {
         let needle = self.needle_input.read(cx).content().to_string();
-        filter_lines(&self.raw, &needle, self.level.as_deref())
-            .into_iter()
-            .map(str::to_string)
-            .collect()
+        entries(&self.raw, &needle, self.level)
+    }
+
+    fn row(
+        &self,
+        i: usize,
+        e: Entry,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let (fg, bg) = match e.level {
+            Level::Error => (theme.danger, theme.danger_bg),
+            Level::Warn => (theme.warn, theme.warn_bg),
+            Level::Info => (theme.muted, theme.hover),
+        };
+        let open = self.open.contains(&i);
+        let detail = e.detail.filter(|_| open);
+        div()
+            .id(("log", i))
+            .flex()
+            .flex_none()
+            .w_full()
+            .gap_3()
+            .px_3()
+            .py_1p5()
+            .border_b_1()
+            .border_color(theme.border)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.hover))
+            .on_click(cx.listener(move |view, _: &gpui::ClickEvent, _w, cx| {
+                if !view.open.remove(&i) {
+                    view.open.insert(i);
+                }
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .w(px(62.))
+                    .flex_none()
+                    .font_family("Menlo")
+                    .text_color(theme.muted)
+                    .child(e.time),
+            )
+            .child(
+                div()
+                    .w(px(68.))
+                    .flex_none()
+                    .child(widgets::badge(e.level.label(), fg, bg)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(e.message)
+                    .children(detail.map(|d| {
+                        div()
+                            .mt_2()
+                            .p_2()
+                            .rounded_md()
+                            .bg(theme.bg)
+                            .font_family("Menlo")
+                            .text_color(theme.muted)
+                            .child(d)
+                    })),
+            )
     }
 }
 
 impl gpui::Render for LogView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lines = self.visible_lines(cx);
-        let count = lines.len();
-        if count > 0 {
-            // Follow the tail while the user has not scrolled up.
-            let bottom = self.scroll.0.borrow().base_handle.offset().y
-                >= self.scroll.0.borrow().base_handle.max_offset().y;
-            if bottom {
-                self.scroll
-                    .scroll_to_item(count - 1, ScrollStrategy::Bottom);
-            }
+        let theme = Theme::new(cx);
+        let mut shown = self.visible(cx);
+        shown.drain(..shown.len().saturating_sub(SHOWN));
+        let empty = shown.is_empty();
+        let rows: Vec<_> = shown
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| self.row(i, e, &theme, cx))
+            .collect();
+        // Follow the tail unless the user scrolled up.
+        if self.scroll.offset().y <= -self.scroll.max_offset().y + gpui::px(24.) {
+            self.scroll.scroll_to_bottom();
         }
-        let level_now = self.level.clone().unwrap_or_else(|| "ALL".into());
+        let level_now = self.level.map_or("ALL", Level::label);
         div()
             .flex()
             .flex_col()
-            .gap_2()
-            .when(self.error.is_some(), |this| {
-                this.child(
-                    div()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(super::theme::danger(cx))
-                        .bg(super::theme::danger_bg(cx))
-                        .text_color(super::theme::danger(cx))
-                        .child(self.error.clone().unwrap_or_default()),
-                )
+            .size_full()
+            .gap_3()
+            .when_some(self.error.as_deref(), |this, e| {
+                this.child(widgets::error_banner(e, &theme))
             })
             .child(
                 div()
@@ -148,82 +212,70 @@ impl gpui::Render for LogView {
                     .items_center()
                     .child(div().flex_1().child(self.needle_input.clone()))
                     .child(
-                        div()
-                            .id("logs-refresh")
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .border_color(super::theme::border(cx))
-                            .bg(super::theme::card(cx))
-                            .cursor_pointer()
-                            .child("Refresh")
-                            .on_click(
-                                cx.listener(|view, _: &gpui::ClickEvent, _w, cx| view.refresh(cx)),
-                            ),
+                        widgets::segmented(&theme).children(LEVELS.iter().map(|lvl| {
+                            let label = *lvl;
+                            let value = [Level::Info, Level::Warn, Level::Error]
+                                .into_iter()
+                                .find(|l| l.label() == label);
+                            let active = level_now == label;
+                            div()
+                                .id(label)
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .text_xs()
+                                .cursor_pointer()
+                                .text_color(if active { theme.accent } else { theme.muted })
+                                .when(active, |this| this.bg(theme.accent_soft))
+                                .child(label)
+                                .on_click(cx.listener(move |view, _: &gpui::ClickEvent, _w, cx| {
+                                    view.set_level(value, cx);
+                                }))
+                        })),
                     )
-                    .children(LEVELS.iter().map(|lvl| {
-                        let active = if *lvl == "ALL" {
-                            level_now == "ALL"
-                        } else {
-                            level_now.eq_ignore_ascii_case(lvl)
-                        };
-                        let value = if *lvl == "ALL" {
-                            None
-                        } else {
-                            Some(lvl.to_string())
-                        };
-                        let label = *lvl;
-                        div()
-                            .id(label)
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .border_1()
-                            .cursor_pointer()
-                            .bg(if active {
-                                super::theme::accent(cx)
-                            } else {
-                                super::theme::card(cx)
-                            })
-                            .text_color(if active {
-                                super::theme::bg(cx)
-                            } else {
-                                super::theme::fg(cx)
-                            })
-                            .border_color(super::theme::border(cx))
-                            .child(label)
-                            .on_click(cx.listener(move |view, _: &gpui::ClickEvent, _w, cx| {
-                                view.set_level(value.clone(), cx);
-                            }))
-                    })),
+                    .child(widgets::button(
+                        "logs-copy",
+                        None,
+                        "Copy all",
+                        Kind::Plain,
+                        self.raw.is_empty(),
+                        &theme,
+                        cx.listener(|view, _: &gpui::ClickEvent, _w, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(view.raw.clone()));
+                        }),
+                    ))
+                    .child(widgets::button(
+                        "logs-refresh",
+                        Some("refresh"),
+                        "Refresh",
+                        Kind::Plain,
+                        false,
+                        &theme,
+                        cx.listener(|view, _: &gpui::ClickEvent, _w, cx| view.refresh(cx)),
+                    )),
             )
             .child(
                 div()
                     .id("log-lines")
-                    .h(px(260.))
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .overflow_hidden()
-                    .rounded_md()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .rounded_xl()
                     .border_1()
-                    .border_color(super::theme::border(cx))
-                    .bg(super::theme::card(cx))
-                    .child(
-                        uniform_list("log-list", count, move |range, _w, _cx| {
-                            range
-                                .map(|i| {
-                                    div()
-                                        .px_2()
-                                        .py_0p5()
-                                        .text_xs()
-                                        .text_color(super::theme::fg(_cx))
-                                        .child(lines[i].clone())
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .track_scroll(&self.scroll)
-                        .h_full(),
-                    ),
+                    .border_color(theme.border)
+                    .bg(theme.card)
+                    .text_xs()
+                    .when(empty, |this| {
+                        this.child(
+                            div()
+                                .p_4()
+                                .text_color(theme.muted)
+                                .child("Nothing to show. Click a level or clear the filter."),
+                        )
+                    })
+                    .children(rows),
             )
     }
 }

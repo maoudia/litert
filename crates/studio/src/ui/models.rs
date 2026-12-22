@@ -1,10 +1,15 @@
-//! Models view: raw passthrough of `litert-lm` registry operations, with
-//! import, rename and two-step delete forms.
+//! Models view: the active model, the library with backend choice and load,
+//! per-model rename/delete, and import.
 
-use gpui::{Context, Entity, Window, div, prelude::*};
+use std::collections::HashMap;
 
+use gpui::{Context, Entity, FontWeight, PathPromptOptions, Window, div, prelude::*, px};
+
+use crate::engine::{self, Backend, ModelRow};
 use crate::ui::text_input::TextInput;
-use crate::{ImportRequest, ModelCmds};
+use crate::ui::theme::Theme;
+use crate::ui::widgets::{self, Kind};
+use crate::{ImportRequest, ModelCmds, ServerCmds};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Op {
@@ -34,6 +39,12 @@ pub struct ModelsView {
     pub busy_rename: bool,
     pub busy_delete: bool,
     pub delete_armed: bool,
+    pub rows: Vec<ModelRow>,
+    /// Backend picked per model; absent means Auto.
+    pub choice: HashMap<String, Backend>,
+    /// Model being loaded or ejected.
+    pub loading: Option<String>,
+    expanded: Option<String>,
     import_source: Entity<TextInput>,
     import_id: Entity<TextInput>,
     import_hf_repo: Entity<TextInput>,
@@ -58,10 +69,14 @@ impl ModelsView {
             busy_rename: false,
             busy_delete: false,
             delete_armed: false,
+            rows: Vec::new(),
+            choice: HashMap::new(),
+            loading: None,
+            expanded: None,
             import_source: cx.new(|cx| TextInput::new("/path/to/model.litertlm", cx)),
             import_id: cx.new(|cx| TextInput::new("", cx)),
             import_hf_repo: cx.new(|cx| TextInput::new("org/model-litert-lm", cx)),
-            import_hf_token: cx.new(|cx| TextInput::new("", cx)),
+            import_hf_token: cx.new(|cx| TextInput::new_masked("hf_…", cx)),
             rename_old: cx.new(|cx| TextInput::new("", cx)),
             rename_new: cx.new(|cx| TextInput::new("", cx)),
             delete_id: cx.new(|cx| TextInput::new("", cx)),
@@ -91,8 +106,16 @@ impl ModelsView {
                 op.busy(view, false);
                 match result {
                     Ok(text) => {
+                        if op == Op::List {
+                            view.rows = engine::parse_list(&text);
+                        }
                         view.output = text;
                         view.error = None;
+                        // Show the change in the library.
+                        if op != Op::List && !view.rows.is_empty() {
+                            view.expanded = None;
+                            view.refresh(cx);
+                        }
                     }
                     Err(e) => {
                         view.output.clear();
@@ -159,213 +182,406 @@ impl ModelsView {
         let id = self.delete_id.read(cx).content().trim().to_string();
         self.run(cx, Op::Delete, move |cmds| cmds.delete(&id));
     }
+
+    fn server(&self) -> Result<ServerCmds, String> {
+        let c = self.cmds.clone()?;
+        Ok(ServerCmds {
+            state_dir: c.state_dir,
+            bin_env: c.bin_env,
+            home: c.home,
+            cwd: c.cwd,
+        })
+    }
+
+    /// Start the server if needed, then make it load `id`.
+    pub fn load_model(&mut self, id: String, cx: &mut Context<Self>) {
+        let choice = self.choice.get(&id).copied();
+        self.engine_task(id.clone(), cx, move |server| {
+            let status = server.status()?;
+            if !status.running {
+                server.start(Some(lmkit_core::supervisor::READY_TIMEOUT))?;
+            }
+            engine::load(&id, choice, |spec| {
+                lmkit_core::openai::chat(&status.host, status.port, spec, "Hi", None, Some(1))
+                    .map(|_| ())
+                    .map_err(|_| "The server rejected it".to_string())
+            })
+            .map(Some)
+        });
+    }
+
+    /// The server has no unload call, so free the memory by restarting it.
+    pub fn eject(&mut self, id: String, cx: &mut Context<Self>) {
+        self.engine_task(id, cx, |server| {
+            server.stop()?;
+            server.start(Some(lmkit_core::supervisor::READY_TIMEOUT))?;
+            Ok(None)
+        });
+    }
+
+    fn engine_task(
+        &mut self,
+        id: String,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(ServerCmds) -> Result<Option<String>, String> + Send + 'static,
+    ) {
+        if self.loading.is_some() {
+            return;
+        }
+        let server = match self.server() {
+            Ok(server) => server,
+            Err(e) => {
+                self.error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let state_dir = server.state_dir.clone();
+        self.loading = Some(id);
+        self.error = None;
+        cx.notify();
+        let task = cx.background_spawn(async move { f(server) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |view, cx| {
+                view.loading = None;
+                match result {
+                    Ok(spec) => crate::ui::set_active_model(spec, &state_dir, cx),
+                    Err(e) => view.error = Some(e),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn toggle_row(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.delete_armed = false;
+        if self.expanded.as_deref() == Some(id) {
+            self.expanded = None;
+        } else {
+            self.expanded = Some(id.to_string());
+            self.rename_old.update(cx, |i, cx| i.set_content(id, cx));
+            self.delete_id.update(cx, |i, cx| i.set_content(id, cx));
+            self.rename_new.update(cx, |i, cx| i.set_content("", cx));
+        }
+        cx.notify();
+    }
+
+    /// Native file picker for the import source.
+    fn browse(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        let input = self.import_source.clone();
+        cx.spawn(async move |_, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(path) = paths.first()
+            {
+                let path = path.display().to_string();
+                input.update(cx, |i, cx| i.set_content(&path, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn active_card(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let card = widgets::card(theme);
+        if let Some(id) = &self.loading {
+            return card.child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .child(widgets::icon("bolt", 20., theme.accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(format!("Working on {id}… this can take a minute."))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.warn)
+                                    .child(engine::SLOW_FIRST_RUN),
+                            ),
+                    ),
+            );
+        }
+        let Some(spec) = crate::ui::active_model(cx) else {
+            return card.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted)
+                    .child("No model loaded. Press Load on a model below."),
+            );
+        };
+        let (id, backend) = engine::split_spec(&spec);
+        let id = id.to_string();
+        let eject_id = id.clone();
+        card.child(
+            div()
+                .flex()
+                .gap_3()
+                .items_center()
+                .child(widgets::icon(
+                    backend.map_or("cube", |b| b.id()),
+                    24.,
+                    theme.ok,
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate()
+                        .child(id),
+                )
+                .children(
+                    backend.map(|b| widgets::badge(b.label(), theme.accent, theme.accent_soft)),
+                )
+                .child(widgets::badge("● Loaded", theme.ok, theme.ok_bg))
+                .child(widgets::button(
+                    "models-eject",
+                    Some("eject"),
+                    "Eject",
+                    Kind::Plain,
+                    false,
+                    theme,
+                    cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                        this.eject(eject_id.clone(), cx)
+                    }),
+                )),
+        )
+    }
+
+    fn model_row(&self, row: &ModelRow, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let id = row.id.clone();
+        let chosen = self.choice.get(&id).copied();
+        let loaded =
+            crate::ui::active_model(cx).is_some_and(|spec| engine::split_spec(&spec).0 == id);
+        let options = [
+            (None, "spark", "Auto"),
+            (Some(Backend::Gpu), "gpu", "GPU"),
+            (Some(Backend::Npu), "npu", "NPU"),
+            (Some(Backend::Cpu), "cpu", "CPU"),
+        ];
+        let backends = widgets::segmented(theme).children(options.map(|(b, icon, label)| {
+            let id = id.clone();
+            widgets::segment(
+                format!("backend-{id}-{label}"),
+                icon,
+                label,
+                chosen == b,
+                theme,
+                cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                    match b {
+                        Some(b) => this.choice.insert(id.clone(), b),
+                        None => this.choice.remove(&id),
+                    };
+                    cx.notify();
+                }),
+            )
+        }));
+        let (load_id, more_id) = (id.clone(), id.clone());
+        let open = self.expanded.as_deref() == Some(id.as_str());
+        widgets::card(theme)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .items_center()
+                    .child(widgets::icon("cube", 24., theme.accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(180.))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(id.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted)
+                                    .child(format!("{} · {}", row.size, row.modified)),
+                            ),
+                    )
+                    .child(backends)
+                    .child(widgets::button(
+                        format!("load-{id}"),
+                        Some("play"),
+                        if self.loading.as_deref() == Some(id.as_str()) {
+                            "Loading…"
+                        } else if loaded {
+                            "Reload"
+                        } else {
+                            "Load"
+                        },
+                        Kind::Primary,
+                        self.loading.is_some(),
+                        theme,
+                        cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                            this.load_model(load_id.clone(), cx)
+                        }),
+                    ))
+                    .child(widgets::button(
+                        format!("more-{id}"),
+                        Some("more"),
+                        "",
+                        Kind::Plain,
+                        false,
+                        theme,
+                        cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                            this.toggle_row(&more_id, cx)
+                        }),
+                    )),
+            )
+            .when(open, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().flex_1().child(self.rename_new.clone()))
+                        .child(widgets::button(
+                            "models-rename",
+                            None,
+                            "Rename",
+                            Kind::Plain,
+                            self.busy_rename
+                                || self.rename_new.read(cx).content().trim().is_empty(),
+                            theme,
+                            cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.rename_model(cx)),
+                        ))
+                        .child(widgets::button(
+                            "models-delete",
+                            None,
+                            if self.delete_armed {
+                                "Confirm delete?"
+                            } else {
+                                "Delete"
+                            },
+                            Kind::Danger,
+                            self.busy_delete,
+                            theme,
+                            cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.delete_model(cx)),
+                        )),
+                )
+            })
+    }
 }
 
-fn field(label: &str, theme: &super::theme::Theme, input: Entity<TextInput>) -> impl IntoElement {
+fn field(label: &'static str, theme: &Theme, input: Entity<TextInput>) -> gpui::Div {
     div()
         .flex()
         .flex_col()
+        .flex_1()
+        .min_w(px(220.))
         .gap_1()
-        .mb_2()
-        .child(
-            div()
-                .text_sm()
-                .text_color(theme.muted)
-                .child(label.to_string()),
-        )
+        .child(div().text_xs().text_color(theme.muted).child(label))
         .child(input)
-}
-
-fn action_button(
-    id: &'static str,
-    label: String,
-    disabled: bool,
-    danger: bool,
-    theme: &super::theme::Theme,
-    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    let color = if danger { theme.danger } else { theme.fg };
-    div()
-        .id(id)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(if danger { theme.danger } else { theme.border })
-        .bg(theme.card)
-        .text_color(color)
-        .when(disabled, |this| this.opacity(0.5))
-        .when(!disabled, |this| {
-            this.cursor_pointer().hover(|s| s.bg(theme.border))
-        })
-        .child(label)
-        .on_click(move |ev, window, cx| {
-            if !disabled {
-                on_click(ev, window, cx);
-            }
-        })
 }
 
 impl gpui::Render for ModelsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = super::theme::Theme::new(cx);
+        let theme = Theme::new(cx);
         let import_disabled = self.import_source.read(cx).content().trim().is_empty();
-        let rename_disabled = self.rename_old.read(cx).content().trim().is_empty()
-            || self.rename_new.read(cx).content().trim().is_empty();
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .map(|row| self.model_row(row, &theme, cx))
+            .collect();
+        let count = format!("{} installed", self.rows.len());
         div()
             .id("models-view")
             .flex()
             .flex_col()
             .gap_3()
             .p_6()
+            .pt(px(36.))
             .size_full()
             .overflow_y_scroll()
             .text_color(theme.fg)
-            .child(div().text_xl().child("Models"))
-            .when(self.error.is_some(), |this| {
-                this.child(
-                    div()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.danger)
-                        .bg(theme.danger_bg)
-                        .text_color(theme.danger)
-                        .child(self.error.clone().unwrap_or_default()),
-                )
-            })
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
+                    .justify_between()
+                    .items_center()
+                    .child(widgets::page_title("Models"))
+                    .child(widgets::button(
+                        "models-refresh",
+                        Some("refresh"),
+                        "Refresh",
+                        Kind::Plain,
+                        self.busy_list,
+                        &theme,
+                        cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.refresh(cx)),
+                    )),
+            )
+            .when_some(self.error.as_deref(), |this, e| {
+                this.child(widgets::error_banner(e, &theme))
+            })
+            .child(widgets::section("ACTIVE MODEL", "", &theme))
+            .child(self.active_card(&theme, cx))
+            .child(widgets::section("LIBRARY", count, &theme))
+            .children(rows)
+            .child(widgets::section(
+                "ADD A MODEL",
+                "from a file or Hugging Face",
+                &theme,
+            ))
+            .child(
+                widgets::card(&theme)
+                    .flex_none()
                     .child(
                         div()
                             .flex()
-                            .justify_between()
-                            .items_center()
-                            .child(div().text_lg().child("Registry"))
-                            .child(action_button(
-                                "models-refresh",
-                                if self.busy_list {
-                                    "running…".into()
-                                } else {
-                                    "Refresh list".into()
-                                },
-                                self.busy_list,
+                            .gap_2()
+                            .items_end()
+                            .child(field(
+                                "Path or file name (required)",
+                                &theme,
+                                self.import_source.clone(),
+                            ))
+                            .child(widgets::button(
+                                "models-browse",
+                                Some("folder"),
+                                "Browse",
+                                Kind::Plain,
                                 false,
                                 &theme,
-                                cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.refresh(cx)),
+                                cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.browse(cx)),
                             )),
                     )
                     .child(
                         div()
-                            .id("models-output")
-                            .min_h_8()
-                            .max_h_64()
-                            .overflow_y_scroll()
-                            .p_2()
-                            .rounded_md()
-                            .bg(theme.card)
-                            .text_sm()
-                            .child(self.output.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(div().text_lg().child("Import"))
-                    .child(field(
-                        "Path or file name (required)",
-                        &theme,
-                        self.import_source.clone(),
-                    ))
-                    .child(field(
-                        "Registry id (optional)",
-                        &theme,
-                        self.import_id.clone(),
-                    ))
-                    .child(field(
-                        "HF repo (optional)",
-                        &theme,
-                        self.import_hf_repo.clone(),
-                    ))
-                    .child(field(
-                        "HF token (optional)",
-                        &theme,
-                        self.import_hf_token.clone(),
-                    ))
-                    .child(action_button(
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(field("Registry id", &theme, self.import_id.clone()))
+                            .child(field("HF repo", &theme, self.import_hf_repo.clone()))
+                            .child(field("HF token", &theme, self.import_hf_token.clone())),
+                    )
+                    .child(div().flex().justify_end().child(widgets::button(
                         "models-import",
+                        Some("download"),
                         if self.busy_import {
-                            "running…".into()
+                            "Importing…"
                         } else {
-                            "Import".into()
+                            "Import"
                         },
+                        Kind::Primary,
                         self.busy_import || import_disabled,
-                        false,
                         &theme,
                         cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.import_model(cx)),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(div().text_lg().child("Rename"))
-                    .child(field("Current id", &theme, self.rename_old.clone()))
-                    .child(field("New id", &theme, self.rename_new.clone()))
-                    .child(action_button(
-                        "models-rename",
-                        if self.busy_rename {
-                            "running…".into()
-                        } else {
-                            "Rename".into()
-                        },
-                        self.busy_rename || rename_disabled,
-                        false,
-                        &theme,
-                        cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.rename_model(cx)),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_3()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(div().text_lg().child("Delete"))
-                    .child(field("Model id", &theme, self.delete_id.clone()))
-                    .child(action_button(
-                        "models-delete",
-                        if self.delete_armed {
-                            "Confirm delete?".into()
-                        } else {
-                            "Delete".into()
-                        },
-                        self.busy_delete,
-                        self.delete_armed,
-                        &theme,
-                        cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.delete_model(cx)),
-                    )),
+                    ))),
             )
     }
 }

@@ -40,6 +40,7 @@ fn collector() -> (Arc<CollectingEmitter>, Arc<dyn Emitter>) {
 fn turn_of(event: &ChatEvent) -> u32 {
     match event {
         ChatEvent::Token { turn, .. }
+        | ChatEvent::Usage { turn, .. }
         | ChatEvent::Done { turn }
         | ChatEvent::Error { turn, .. } => *turn,
     }
@@ -88,6 +89,8 @@ fn wait_for_first_token(emitter: &CollectingEmitter, turn: u32) {
 fn target(server: &SseServer) -> ResolvedTurn {
     let (host, port) = server.addr();
     ResolvedTurn {
+        stats: None,
+        thinking: None,
         host,
         port,
         model: "m".into(),
@@ -104,7 +107,13 @@ fn token_stream_preserves_order_and_utf8() {
     let bridge = ChatBridge::new();
     let (probe, emitter) = collector();
     let turn = bridge
-        .spawn_turn(Arc::clone(&emitter), &target(&server), "Hi", &[])
+        .spawn_turn(
+            Arc::clone(&emitter),
+            &target(&server),
+            "Hi",
+            &[],
+            Vec::new(),
+        )
         .unwrap();
     let events = wait_for_turn_end(&probe, turn);
     server.shutdown();
@@ -146,7 +155,13 @@ fn mid_stream_abort_yields_error_after_tokens() {
     let bridge = ChatBridge::new();
     let (probe, emitter) = collector();
     let turn = bridge
-        .spawn_turn(Arc::clone(&emitter), &target(&server), "Hi", &[])
+        .spawn_turn(
+            Arc::clone(&emitter),
+            &target(&server),
+            "Hi",
+            &[],
+            Vec::new(),
+        )
         .unwrap();
     let events = wait_for_turn_end(&probe, turn);
     server.shutdown();
@@ -176,7 +191,13 @@ fn spawn_turn_errors_when_server_down() {
     let server = SseServer::down();
     let (probe, emitter) = collector();
     let err = ChatBridge::new()
-        .spawn_turn(Arc::clone(&emitter), &target(&server), "Hi", &[])
+        .spawn_turn(
+            Arc::clone(&emitter),
+            &target(&server),
+            "Hi",
+            &[],
+            Vec::new(),
+        )
         .unwrap_err();
     assert!(err.contains("server not running"), "{err}");
     assert!(probe.events.lock().unwrap().is_empty());
@@ -188,11 +209,23 @@ fn turn_ids_increment() {
     let bridge = ChatBridge::new();
     let (probe, emitter) = collector();
     let first = bridge
-        .spawn_turn(Arc::clone(&emitter), &target(&server), "q1", &[])
+        .spawn_turn(
+            Arc::clone(&emitter),
+            &target(&server),
+            "q1",
+            &[],
+            Vec::new(),
+        )
         .unwrap();
     wait_for_turn_end(&probe, first);
     let second = bridge
-        .spawn_turn(Arc::clone(&emitter), &target(&server), "q2", &[])
+        .spawn_turn(
+            Arc::clone(&emitter),
+            &target(&server),
+            "q2",
+            &[],
+            Vec::new(),
+        )
         .unwrap();
     assert_eq!(second, first + 1);
     let events = wait_for_turn_end(&probe, second);
@@ -258,6 +291,7 @@ fn chat_request_round_trips_the_wire_shape() {
     assert_eq!(
         req.history[0],
         HistoryMsg {
+            parts: Vec::new(),
             role: Role::User,
             content: "q1".into()
         }
@@ -265,6 +299,7 @@ fn chat_request_round_trips_the_wire_shape() {
     assert_eq!(
         req.history[1],
         HistoryMsg {
+            parts: Vec::new(),
             role: Role::Assistant,
             content: "a1".into()
         }
@@ -284,7 +319,13 @@ fn cancel_mid_stream_keeps_partial() {
     let bridge = ChatBridge::new();
     let (probe, emitter) = collector();
     let turn = bridge
-        .spawn_turn(Arc::clone(&emitter), &target(&server), "Hi", &[])
+        .spawn_turn(
+            Arc::clone(&emitter),
+            &target(&server),
+            "Hi",
+            &[],
+            Vec::new(),
+        )
         .unwrap();
     wait_for_first_token(&probe, turn);
     assert!(bridge.cancel_turn(turn));
@@ -395,4 +436,16 @@ fn request_system_overrides_config() {
     assert_eq!(from_req.system.as_deref(), Some("from request"));
     let from_cfg = cmds.effective(None).unwrap();
     assert_eq!(from_cfg.system.as_deref(), Some("from config"));
+}
+
+#[test]
+fn a_model_spec_with_a_backend_ignores_the_config_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), "backend = \"cpu\"\n").unwrap();
+    let cmds = lmkit_studio::ChatCmds {
+        state_dir: dir.path().to_path_buf(),
+        env_model: None,
+    };
+    assert_eq!(cmds.effective(Some("m,npu")).unwrap().model, "m,npu");
+    assert_eq!(cmds.effective(Some("m")).unwrap().model, "m,cpu");
 }

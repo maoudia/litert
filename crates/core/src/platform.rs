@@ -12,6 +12,13 @@ pub fn terminate(pid: u32) -> Result<(), String> {
     imp::terminate(pid)
 }
 
+/// Force the process to exit, for one that ignored `terminate`.
+#[cfg(unix)]
+pub fn kill(pid: u32) {
+    // SAFETY: SIGKILL to the pid `stop` already identified as our server.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+}
+
 /// Identity string for the pid-reuse guard in `stop`: the command line on
 /// unix (a server started through a shebang script runs under the
 /// interpreter, so the executable path is not enough), the executable path

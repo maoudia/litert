@@ -1,7 +1,9 @@
 //! Pure chat reducer: folds streamed [`ChatEvent`]s into the conversation
 //! state. Port of the former Svelte `chatState.ts` with the same behaviour.
 
+use crate::attach::{Attachment, Kind};
 use crate::chat::ChatEvent;
+use crate::stats::Record;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -15,6 +17,11 @@ pub enum Role {
 pub struct ChatMsg {
     pub role: Role,
     pub content: String,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+    /// What the server counted for this reply.
+    #[serde(default)]
+    pub usage: Option<Record>,
 }
 
 /// The conversation plus the turn filter and busy/error flags.
@@ -34,10 +41,12 @@ impl ChatState {
 
     /// Open a turn: the user message enters the history only once the turn
     /// started, and the state starts listening for that turn id.
-    pub fn start_turn(&mut self, turn: u32, prompt: String) {
+    pub fn start_turn(&mut self, turn: u32, prompt: String, attachments: Vec<Attachment>) {
         self.msgs.push(ChatMsg {
             role: Role::User,
             content: prompt,
+            attachments,
+            usage: None,
         });
         self.turn = Some(turn);
         self.busy = true;
@@ -56,6 +65,13 @@ impl ChatState {
                     Role::Assistant => lmkit_core::openai::Role::Assistant,
                 },
                 content: m.content.clone(),
+                // A file moved since it was sent is left out of the history.
+                parts: m
+                    .attachments
+                    .iter()
+                    .filter(|a| a.kind != Kind::Text || a.path.exists())
+                    .filter_map(|a| a.part().ok())
+                    .collect(),
             })
             .collect()
     }
@@ -69,6 +85,7 @@ impl ChatState {
 pub fn reduce(mut state: ChatState, event: &ChatEvent) -> ChatState {
     let event_turn = match event {
         ChatEvent::Token { turn, .. }
+        | ChatEvent::Usage { turn, .. }
         | ChatEvent::Done { turn }
         | ChatEvent::Error { turn, .. } => *turn,
     };
@@ -82,10 +99,24 @@ pub fn reduce(mut state: ChatState, event: &ChatEvent) -> ChatState {
                 _ => state.msgs.push(ChatMsg {
                     role: Role::Assistant,
                     content: text.clone(),
+                    attachments: Vec::new(),
+                    usage: None,
                 }),
             }
             state.busy = true;
             state.error = None;
+        }
+        ChatEvent::Usage { record, .. } => {
+            // A reply that was all thinking still needs a bubble for its counts.
+            match state.msgs.last_mut() {
+                Some(last) if last.role == Role::Assistant => last.usage = Some(record.clone()),
+                _ => state.msgs.push(ChatMsg {
+                    role: Role::Assistant,
+                    content: String::new(),
+                    attachments: Vec::new(),
+                    usage: Some(record.clone()),
+                }),
+            }
         }
         ChatEvent::Done { .. } => {
             state.busy = false;
@@ -99,17 +130,6 @@ pub fn reduce(mut state: ChatState, event: &ChatEvent) -> ChatState {
     state
 }
 
-/// Approximate stream rate: the turn's token-event count over its elapsed
-/// time. Zero elapsed time reports 0.0 instead of infinity.
-pub fn tokens_per_sec(n_tokens: usize, elapsed: std::time::Duration) -> f64 {
-    let secs = elapsed.as_secs_f64();
-    if secs == 0.0 {
-        0.0
-    } else {
-        n_tokens as f64 / secs
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,10 +140,14 @@ mod tests {
                 ChatMsg {
                     role: Role::User,
                     content: "q".into(),
+                    attachments: Vec::new(),
+                    usage: None,
                 },
                 ChatMsg {
                     role: Role::Assistant,
                     content: "Hel".into(),
+                    attachments: Vec::new(),
+                    usage: None,
                 },
             ],
             turn: Some(0),
@@ -179,6 +203,8 @@ mod tests {
             msgs: vec![ChatMsg {
                 role: Role::User,
                 content: "q".into(),
+                attachments: Vec::new(),
+                usage: None,
             }],
             turn: Some(0),
             busy: true,
@@ -210,15 +236,5 @@ mod tests {
             },
         );
         assert_eq!(next.error, None);
-    }
-
-    #[test]
-    fn tps_zero_elapsed_is_zero() {
-        assert_eq!(tokens_per_sec(100, std::time::Duration::ZERO), 0.0);
-    }
-
-    #[test]
-    fn tps_100_tokens_2s_is_50() {
-        assert_eq!(tokens_per_sec(100, std::time::Duration::from_secs(2)), 50.0);
     }
 }
