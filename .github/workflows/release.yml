@@ -275,7 +275,7 @@ jobs:
       # existing release) and keeps its changelog body while attaching the
       # binaries; `gh release upload` would not create the release when the
       # dispatch runs standalone (tag push without release-please).
-      - uses: softprops/action-gh-release@v2 # zizmor: ignore[superfluous-actions]
+      - uses: softprops/action-gh-release@v3 # zizmor: ignore[superfluous-actions]
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: dist/*
