@@ -59,6 +59,7 @@ impl DiscoverView {
     }
 
     #[cfg(test)]
+    #[cfg(unix)]
     pub(crate) fn scanning(&self) -> bool {
         self.scanning
     }
