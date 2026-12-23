@@ -323,6 +323,7 @@ cargo +nightly fuzz run sse_delta          # nightly fuzz targets, from the
 cargo +nightly fuzz run config_toml        # repo root (cargo-fuzz resolves
                                            # ./fuzz from the cwd)
 cargo mutants --dir crates/core/src --timeout 60 -o mutation-out
+cargo mutants -p lmkit-cli -p lmkit-studio -- -- --skip the_app_opens
                                            # mutation smoke (needs
                                            # cargo-mutants; CI uses -j 4)
 cargo test -p lmkit-studio                 # all Studio unit + integration
@@ -348,20 +349,14 @@ fuzz — in the spirit of a RetroBoard-style estate:
   [Reports workflow](.github/workflows/reports.yml) re-runs the test suite
   and a mutation analysis against that exact commit and publishes an
   [Allure report](https://maoudia.github.io/litertlm-tools/) to GitHub Pages
-  — unit and mutation results in one place. Mutation analysis is `cargo-mutants` on `lmkit-core`
-  (v1 scope — the CLI is clap wiring), ratcheted against the floor armed in
-  `.quality/mutation-floor.json` (**0.8201** — 114 of 139 scored mutants
-  caught): a score regression fails the reports run (visible on main, does
-  not block releases). The floor tracks the achievable ceiling — when the
-  estate grows with code that is unkillable on the runner it moves via a
-  ledger ruling (0.8702 → 0.8201: Ruling 8 in the residuals doc), never
-  silently. The 25 missed mutants are structurally unkillable on the ubuntu
-  runner — 24 `#[cfg(windows)]` mutants (16 in `imp` + 8 in
-  `identity_from_query`) plus one nanosecond-exact equivalent — and are
-  recorded with their justifications in
-  [.quality/MUTATION-RESIDUALS.md](.quality/MUTATION-RESIDUALS.md); a
-  Windows mutation job is the ledgered route to killing the 24 platform
-  mutants.
+  — unit and mutation results in one place. Mutation analysis is
+  `cargo-mutants` on the whole project. `lmkit-core` runs on Ubuntu and
+  Windows (so each platform's `#[cfg]` code is compiled somewhere) and the
+  merged score is ratcheted against `.quality/mutation-floor.json` (**1.0**);
+  the history is in
+  [.quality/MUTATION-RESIDUALS.md](.quality/MUTATION-RESIDUALS.md). The CLI
+  and the Studio, UI included, run on macOS, where any surviving mutant fails
+  the job. A failure is visible on main and does not block releases.
 - **Nightly fuzz** — `cargo-fuzz` (nightly toolchain) on the two
   untrusted-input parsers: the SSE delta parser and the config TOML parser
   ([Fuzz workflow](.github/workflows/fuzz.yml)). A crash fails the nightly
