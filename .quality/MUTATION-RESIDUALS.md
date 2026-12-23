@@ -276,3 +276,10 @@ Combined estate after the change: **137 caught / 0 missed / 10 unviable =
 137/137 scored = 1.0000**; floor re-armed 0.9783 → **1.0**. There are no
 live survivors left to document — every scored mutant in the estate is
 killed by a real test.
+## Ruling 11 (2026-12-23): the CLI and the Studio join the estate
+
+`lmkit-cli` and `lmkit-studio`, UI included, are mutated on macOS
+(`mutation-app` in reports.yml). No floor: any missed mutant fails the job, so
+there is no residual list to keep. Test scaffolding is skipped by being
+`#[cfg(test)]`; the only run-time exclusion is the `the_app_opens` test, which
+opens a real window.
