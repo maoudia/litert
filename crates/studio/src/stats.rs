@@ -215,6 +215,7 @@ mod tests {
             reasoning_tokens: reasoning,
             first_token_ms: first,
             total_ms: total,
+            cached_tokens: prompt / 2,
             ..Record::default()
         };
         assert_eq!(record(10, 1, 0, 0, 0).prefill_tps(), None);
@@ -226,6 +227,7 @@ mod tests {
         let two = [record(3, 4, 0, 100, 1100), record(5, 7, 0, 100, 1100)];
         let sum = summarize(&two);
         assert_eq!((sum.prompt_tokens, sum.completion_tokens), (8, 11));
+        assert_eq!(sum.cached_tokens, 3);
         assert_eq!(
             summarize(&[record(0, 1, 0, 100, 1100)]).generation_tps,
             None

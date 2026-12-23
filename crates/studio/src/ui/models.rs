@@ -703,6 +703,7 @@ mod ui_tests {
         ] {
             click(cx, format!("backend-alpha-{label}"));
             assert!(view.read_with(cx, |v, _| v.choice.get("alpha").copied() == backend));
+            assert!(shown(cx, format!("on:backend-alpha-{label}")));
         }
 
         click(cx, "load-alpha");
@@ -766,6 +767,9 @@ mod ui_tests {
         assert!(sandbox.argv().contains("rename alpha gamma"));
         idle(&view, cx);
         assert!(view.read_with(cx, |v, _| v.expanded.is_none()));
+        // Once on opening, once to show the new name: never in a loop.
+        assert!(view.read_with(cx, |v, _| v.error.is_none()));
+        assert_eq!(sandbox.argv().matches("list").count(), 2);
 
         click(cx, "more-beta");
         click(cx, "models-delete");

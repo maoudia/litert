@@ -133,6 +133,7 @@ keeps the command layer over `lmkit-core` and renders:
 | --- | --- |
 | ![Status page](docs/screenshots/status.png) | ![Chat](docs/screenshots/chat.png) |
 | ![Models](docs/screenshots/models.png) | ![Downloads](docs/screenshots/downloads.png) |
+| ![Server page](docs/screenshots/server.png) | |
 
 - **Status** — server state and Restart/Stop, token counts, time to first token
   and generation speed (per session or all time), requests by hour, memory,
@@ -140,7 +141,8 @@ keeps the command layer over `lmkit-core` and renders:
 - **Server** — listen on this computer, the local network or any address you
   type, port, which name the URLs carry (`127.0.0.1`, `localhost`, host name
   or LAN IP), endpoint URLs with Copy, and start-on-launch.
-- **Logs** — one row per event with text and level filters.
+- **Logs** — one row per event, filtered by text and by level (TRACE, DEBUG,
+  INFO, WARN, ERROR; a level shows itself and everything more severe).
 - **Chat** — markdown replies with copyable code blocks, attachments (images,
   audio, text files; button or drag and drop), voice input, a thinking toggle,
   model picker, GPU/NPU/CPU switch that reloads the model, Regenerate, saved

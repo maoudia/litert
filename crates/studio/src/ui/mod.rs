@@ -325,6 +325,7 @@ impl Shell {
                             },
                         ))
                         .child(label)
+                        .children(widgets::mark(active, format!("on:nav-{label}")))
                         .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
                             this.set_tab(tab, cx)
                         })),
@@ -653,8 +654,11 @@ mod ui_tests {
         assert!(server_page(cx) == Page::Status);
         page(cx, Tab::Logs);
         assert_eq!(logged(cx), "ready");
-        page(cx, Tab::Downloads);
-        assert!(!shell.read_with(cx, |s, cx| s.discover.read(cx).scanning()));
+        // Without polling nothing goes to the network.
+        shell.update(cx, |s, cx| {
+            s.set_tab(Tab::Downloads, cx);
+            assert!(!s.discover.read(cx).scanning());
+        });
         page(cx, Tab::Models);
         settle(cx, |_| listed() > 0);
     }
@@ -685,6 +689,9 @@ mod ui_tests {
         for (_, label, _, expected) in TABS {
             click(cx, format!("nav-{label}"));
             assert_eq!(tab(cx), expected);
+            for (_, other, _, _) in TABS {
+                assert_eq!(shown(cx, format!("on:nav-{other}")), other == label);
+            }
         }
         let primary = PRIMARY;
         for (key, expected) in [

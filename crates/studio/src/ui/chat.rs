@@ -812,6 +812,7 @@ impl ChatView {
                 .map(|(i, p)| (Some(i), p.name.clone())),
         );
         menu_panel(theme).children(choices.map(|(choice, name)| {
+            let chosen = self.selected_preset == choice;
             div()
                 .id(format!("preset-{name}"))
                 .debug_selector({
@@ -824,13 +825,8 @@ impl ChatView {
                 .text_sm()
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.hover))
-                .when(self.selected_preset == choice, |this| {
-                    this.bg(theme.accent_soft)
-                })
-                .children(widgets::mark(
-                    self.selected_preset == choice,
-                    format!("on:preset-{name}"),
-                ))
+                .when(chosen, |this| this.bg(theme.accent_soft))
+                .children(widgets::mark(chosen, format!("on:preset-{name}")))
                 .child(name)
                 .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
                     this.selected_preset = choice;
