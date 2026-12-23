@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.4.0](https://github.com/maoudia/litertlm-tools/compare/v0.3.0...v0.4.0) (2026-12-23)
+
+
+### Features
+
+* **quality:** cross-platform mutation — windows job + merge + combined ratchet ([34e3c5e](https://github.com/maoudia/litertlm-tools/commit/34e3c5ed4c4e0eeeae4da1af174b6fe72bb830e5))
+* **studio:** migrate desktop app from tauri to gpui ([7cb3a57](https://github.com/maoudia/litertlm-tools/commit/7cb3a576ead086b34d3828f288c03f12a3e9aa8c))
+* **studio:** rebuild the desktop UI around chat, models and serving stats ([2e2c5e5](https://github.com/maoudia/litertlm-tools/commit/2e2c5e5617e7dd70a28721a1eedb3f2314b1ceae))
+
+
+### Bug Fixes
+
+* **quality:** merge precedence — Unviable outranks the inert Missed of the cfg-excluding platform ([5aba1f9](https://github.com/maoudia/litertlm-tools/commit/5aba1f9e005b39816221d4f5bea501f417b00c9a))
+* **quality:** reach mutation score 1.0 — fold equivalent flag OR, add wait_dead boundary seam ([bffd9fd](https://github.com/maoudia/litertlm-tools/commit/bffd9fdbea8cd1a435659b93c2a2a3dc58e7c6ff))
+* **studio:** compile cleanly outside macOS ([294159e](https://github.com/maoudia/litertlm-tools/commit/294159e23d590ceaf36b6a3513cf8fd8ad510b43))
+* **studio:** gate the unix-only test accessor ([064e7f9](https://github.com/maoudia/litertlm-tools/commit/064e7f9e003ad008396adf5d835af4348af9138d))
+
+
+### Refactoring
+
+* **studio:** decouple command layer from tauri ([3e5e2df](https://github.com/maoudia/litertlm-tools/commit/3e5e2dfd8b71e7ba0491fd47b02953547fefee73))
+
 ## [0.3.0](https://github.com/maoudia/litertlm-tools/compare/v0.2.0...v0.3.0) (2026-12-21)
 
 
