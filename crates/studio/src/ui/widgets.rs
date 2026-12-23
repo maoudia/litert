@@ -388,6 +388,10 @@ mod tests {
         assert!(cx.debug_bounds("off:bare").is_some() && cx.debug_bounds("off:named").is_none());
         assert!(cx.debug_bounds("on:seg-named").is_some());
         assert!(cx.debug_bounds("on:seg-bare").is_none());
+        for id in ["named", "seg-bare", "seg-named"] {
+            let middle = cx.debug_bounds(id).unwrap().center();
+            cx.simulate_click(middle, gpui::Modifiers::default());
+        }
     }
 
     #[test]

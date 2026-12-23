@@ -27,7 +27,7 @@ mod tests {
             text: "hi".into(),
         });
         assert_eq!(
-            rx.recv_blocking().unwrap(),
+            rx.try_recv().unwrap(),
             ChatEvent::Token {
                 turn: 3,
                 text: "hi".into()

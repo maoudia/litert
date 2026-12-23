@@ -645,14 +645,18 @@ fn text_runs(run: TextRun, marked: Option<Range<usize>>) -> Vec<TextRun> {
         .collect()
 }
 
-/// Where each line starts below the first.
-fn line_tops(lines: &[WrappedLine], line_height: Pixels) -> Vec<Pixels> {
+/// Where each line is painted, the first at `origin`.
+fn line_origins(
+    lines: &[WrappedLine],
+    origin: Point<Pixels>,
+    line_height: Pixels,
+) -> Vec<Point<Pixels>> {
     lines
         .iter()
-        .scan(px(0.), |y, line| {
-            let top = *y;
+        .scan(origin.y, |y, line| {
+            let at = point(origin.x, *y);
             *y += line.size(line_height).height;
-            Some(top)
+            Some(at)
         })
         .collect()
 }
@@ -810,10 +814,10 @@ impl Element for TextElement {
             window.paint_quad(selection);
         }
         let line_height = window.line_height();
-        let tops = line_tops(&prepaint.lines, line_height);
-        for (line, top) in prepaint.lines.iter().zip(tops) {
+        let origins = line_origins(&prepaint.lines, bounds.origin, line_height);
+        for (line, origin) in prepaint.lines.iter().zip(origins) {
             line.paint(
-                point(bounds.origin.x, bounds.origin.y + top),
+                origin,
                 line_height,
                 gpui::TextAlign::Left,
                 Some(bounds),
@@ -998,6 +1002,9 @@ mod ui_tests {
             v.selection_reversed = false;
             v.select_to(3, window, cx);
             assert!(!v.selection_reversed, "nothing crossed over");
+            // Never painted: any point is the start.
+            v.last_bounds = None;
+            assert_eq!(v.index_for_mouse_position(point(px(50.), px(1.))), 0);
         });
     }
 
@@ -1020,7 +1027,11 @@ mod ui_tests {
                 "the end of a line stays on it"
             );
             assert_eq!(at(61), point(px(0.), height * rows as f32));
-            assert_eq!(line_tops(lines, height), [px(0.), height * rows as f32]);
+            let origin = point(px(3.), px(5.));
+            assert_eq!(
+                line_origins(lines, origin, height),
+                [origin, point(px(3.), px(5.) + height * rows as f32)]
+            );
 
             let area = Bounds::new(point(px(10.), px(20.)), size(px(500.), px(500.)));
             let moved = |p: Point<Pixels>| point(area.left() + p.x, area.top() + p.y);

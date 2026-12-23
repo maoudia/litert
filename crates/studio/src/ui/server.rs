@@ -704,6 +704,7 @@ impl ServerView {
             Some((used, total, share)) => {
                 let color = meter_color(share, theme);
                 row("System memory", theme)
+                    .children(widgets::mark(true, "memory".into()))
                     .child(meter(share, color, theme))
                     .child(value_text(
                         format!("{} / {}", gigabytes(used), gigabytes(total)),
@@ -1135,6 +1136,12 @@ mod ui_tests {
         assert!(cx.update(|_, cx| crate::ui::active_model(cx)).is_some());
 
         show(&view, Page::Status, cx);
+        view.update(cx, |v, cx| {
+            (v.system.ram_used, v.system.ram_total) = (Some(1), Some(2));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, "memory"));
         click(cx, "All time");
         assert!(shown(cx, "on:All time") && !shown(cx, "on:Session"));
     }

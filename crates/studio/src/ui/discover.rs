@@ -420,8 +420,23 @@ mod ui_tests {
         }
     }
 
+    #[gpui::test]
+    fn a_download_turns_the_other_buttons_off(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = scanned(&sandbox, cx);
+        assert!(shown(cx, "get-0") && !shown(cx, "off:get-0"));
+        view.update(cx, |v, cx| {
+            v.downloading = Some("another".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, "off:get-0"));
+    }
+
     #[test]
     fn rows_say_the_size_and_the_progress() {
+        let limits = SIZES.map(|(_, limit)| limit);
+        assert_eq!(limits, [Some(1_000_000_000), Some(4_000_000_000), None]);
         assert_eq!(size_label(999_999_999), "999 MB");
         assert_eq!(size_label(1_000_000_000), "1.0 GB");
         assert_eq!(size_label(2_500_000_000), "2.5 GB");
