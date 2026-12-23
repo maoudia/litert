@@ -266,8 +266,7 @@ impl TextInput {
     }
 
     fn index_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-        let painted = !self.content.is_empty() && !self.last_layout.is_empty();
-        let Some(bounds) = self.last_bounds.filter(|_| painted) else {
+        let Some(bounds) = self.last_bounds else {
             return 0;
         };
         if position.y < bounds.top() {
@@ -626,6 +625,38 @@ fn cursor_quad(
     ))
 }
 
+/// The whole text as one run, with the part being composed underlined.
+fn text_runs(run: TextRun, marked: Option<Range<usize>>) -> Vec<TextRun> {
+    let Some(marked) = marked else {
+        return vec![run];
+    };
+    let part = |len| TextRun { len, ..run.clone() };
+    let composing = TextRun {
+        underline: Some(UnderlineStyle {
+            color: Some(run.color),
+            thickness: px(1.0),
+            wavy: false,
+        }),
+        ..part(marked.end - marked.start)
+    };
+    [part(marked.start), composing, part(run.len - marked.end)]
+        .into_iter()
+        .filter(|run| run.len > 0)
+        .collect()
+}
+
+/// Where each line starts below the first.
+fn line_tops(lines: &[WrappedLine], line_height: Pixels) -> Vec<Pixels> {
+    lines
+        .iter()
+        .scan(px(0.), |y, line| {
+            let top = *y;
+            *y += line.size(line_height).height;
+            Some(top)
+        })
+        .collect()
+}
+
 struct TextElement {
     input: Entity<TextInput>,
 }
@@ -719,33 +750,12 @@ impl Element for TextElement {
             underline: None,
             strikethrough: None,
         };
-        let runs = if let Some(marked_range) = input.marked_range.as_ref().filter(|_| !masked) {
-            vec![
-                TextRun {
-                    len: marked_range.start,
-                    ..run.clone()
-                },
-                TextRun {
-                    len: marked_range.end - marked_range.start,
-                    underline: Some(UnderlineStyle {
-                        color: Some(run.color),
-                        thickness: px(1.0),
-                        wavy: false,
-                    }),
-                    ..run.clone()
-                },
-                TextRun {
-                    len: display_text.len() - marked_range.end,
-                    ..run
-                },
-            ]
-            .into_iter()
-            .filter(|run| run.len > 0)
-            .collect()
+        let marked = if masked {
+            None
         } else {
-            vec![run]
+            input.marked_range.clone()
         };
-
+        let runs = text_runs(run, marked);
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line_height = window.line_height();
         let lines: Vec<WrappedLine> = window
@@ -800,10 +810,10 @@ impl Element for TextElement {
             window.paint_quad(selection);
         }
         let line_height = window.line_height();
-        let mut line_origin = bounds.origin;
-        for line in &prepaint.lines {
+        let tops = line_tops(&prepaint.lines, line_height);
+        for (line, top) in prepaint.lines.iter().zip(tops) {
             line.paint(
-                line_origin,
+                point(bounds.origin.x, bounds.origin.y + top),
                 line_height,
                 gpui::TextAlign::Left,
                 Some(bounds),
@@ -811,7 +821,6 @@ impl Element for TextElement {
                 cx,
             )
             .unwrap();
-            line_origin.y += line.size(line_height).height;
         }
 
         if focus_handle.is_focused(window)
@@ -872,6 +881,10 @@ impl Render for TextInput {
             .text_size(px(14.))
             .child(
                 div()
+                    .debug_selector({
+                        let name = self.placeholder.clone();
+                        move || format!("field-{name}")
+                    })
                     .h(px(
                         24. * self.content.split('\n').count().max(1) as f32 + 4. * 2.
                     ))
@@ -945,9 +958,157 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod ui_tests {
     use super::*;
+    fn painted(view: &Entity<TextInput>, cx: &mut VisualTestContext) -> (Bounds<Pixels>, Pixels) {
+        view.read_with(cx, |v, _| (v.last_bounds.unwrap(), v.last_line_height))
+    }
+
+    #[gpui::test]
+    fn the_edges_of_the_field_belong_to_its_text(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| TextInput::new_multiline("ask", cx));
+        view.update(cx, |v, cx| v.set_content("abc\ndef", cx));
+        cx.run_until_parked();
+        let (area, line) = painted(&view, cx);
+        view.read_with(cx, |v, _| {
+            let index = |x, y| v.index_for_mouse_position(point(x, y));
+            assert_eq!(index(area.right(), area.top()), 3, "the top edge is inside");
+            assert_eq!(index(area.right(), area.top() - px(1.)), 0);
+            assert_eq!(index(area.left(), area.bottom()), 4, "so is the bottom one");
+            assert_eq!(index(area.right(), area.top() + line / 2.), 3);
+            // The boundary between two lines belongs to the first.
+            assert_eq!(index(area.left(), area.top() + line), 0);
+            assert_eq!(
+                index_for_point(&v.last_layout, point(px(0.), line), line),
+                0
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn an_empty_selection_keeps_its_direction(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| TextInput::new("name", cx));
+        cx.simulate_input("abc");
+        press(cx, "shift-left shift-right");
+        assert_eq!(state(&view, cx).1, 3..3);
+        assert!(view.read_with(cx, |v, _| v.selection_reversed));
+        view.update_in(cx, |v, window, cx| {
+            v.selection_reversed = false;
+            v.select_to(3, window, cx);
+            assert!(!v.selection_reversed, "nothing crossed over");
+        });
+    }
+
+    #[gpui::test]
+    fn caret_and_selection_land_on_the_glyphs(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| TextInput::new_multiline("ask", cx));
+        cx.simulate_resize(size(px(120.), px(600.)));
+        let long = "word ".repeat(12) + "\nsecond";
+        view.update(cx, |v, cx| v.set_content(&long, cx));
+        cx.run_until_parked();
+        view.update_in(cx, |v, window, cx| {
+            let lines = &v.last_layout;
+            let height = v.last_line_height;
+            let rows = lines[0].wrap_boundaries().len() + 1;
+            assert!(rows > 2);
+            let at = |offset| point_for_offset(lines, offset, height).unwrap();
+            assert_eq!(
+                at(60).y,
+                height * (rows - 1) as f32,
+                "the end of a line stays on it"
+            );
+            assert_eq!(at(61), point(px(0.), height * rows as f32));
+            assert_eq!(line_tops(lines, height), [px(0.), height * rows as f32]);
+
+            let area = Bounds::new(point(px(10.), px(20.)), size(px(500.), px(500.)));
+            let moved = |p: Point<Pixels>| point(area.left() + p.x, area.top() + p.y);
+            let expected = Bounds::from_corners(moved(at(62)), moved(at(66)));
+            assert_eq!(v.bounds_for_range(62..66, area, window, cx), Some(expected));
+            let caret = cursor_quad(&v.last_layout, 63, area, height).unwrap();
+            let start = moved(point_for_offset(&v.last_layout, 63, height).unwrap());
+            assert_eq!(caret.bounds, Bounds::new(start, size(px(2.), height)));
+
+            // Part of the second line: one rectangle from glyph to glyph.
+            let lines = &v.last_layout;
+            let x = |i| lines[1].unwrapped_layout.x_for_index(i);
+            let top = area.top() + height * rows as f32;
+            assert_eq!(
+                selection_rects(lines, &(63..65), area, height),
+                [Bounds::new(
+                    point(area.left() + x(2), top),
+                    size(x(4) - x(2), height)
+                )]
+            );
+            // Part of a wrapped row, measured from where that row starts.
+            let wrap = &lines[0].wrap_boundaries()[0];
+            let break_at = lines[0].runs()[wrap.run_ix].glyphs[wrap.glyph_ix].index;
+            let x = |i| lines[0].unwrapped_layout.x_for_index(i);
+            assert_eq!(
+                selection_rects(lines, &(break_at + 1..break_at + 3), area, height),
+                [Bounds::new(
+                    point(
+                        area.left() + (x(break_at + 1) - x(break_at)),
+                        area.top() + height
+                    ),
+                    size(x(break_at + 3) - x(break_at + 1), height)
+                )]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_masked_field_paints_bullets_and_the_frame_adds_its_border(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, |cx| {
+            let mut input = TextInput::new_multiline("key", cx);
+            input.masked = true;
+            input
+        });
+        // The field's height, and where its text starts below the frame.
+        let measure = |cx: &mut VisualTestContext| {
+            let outer = cx.debug_bounds("input-key").unwrap();
+            let inner = cx.debug_bounds("field-key").unwrap();
+            let (text, _) = painted(&view, cx);
+            (inner.size.height, text.top() - outer.top())
+        };
+        assert_eq!(measure(cx), (px(24. + 8.), px(1. + 4.)));
+        view.update(cx, |v, cx| v.set_content("ab\ncd\nef", cx));
+        cx.run_until_parked();
+        assert_eq!(measure(cx).0, px(3. * 24. + 8.));
+        view.read_with(cx, |v, _| {
+            let painted: usize = v.last_layout.iter().map(|line| line.len()).sum();
+            assert!(painted > v.content.len(), "three bytes per bullet");
+        });
+        view.update(cx, |v, cx| {
+            v.bare = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(measure(cx).1, px(4.));
+    }
+
+    #[test]
+    fn composed_text_is_the_underlined_run() {
+        let base = TextRun {
+            len: 6,
+            font: gpui::font("Helvetica"),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shape = |marked| -> Vec<(usize, bool)> {
+            text_runs(base.clone(), marked)
+                .iter()
+                .map(|r| (r.len, r.underline.is_some()))
+                .collect()
+        };
+        assert_eq!(shape(None), [(6, false)]);
+        assert_eq!(shape(Some(1..4)), [(1, false), (3, true), (2, false)]);
+        assert_eq!(shape(Some(0..6)), [(6, true)]);
+    }
+
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use std::{cell::Cell, rc::Rc};
 

@@ -490,6 +490,7 @@ impl ChatView {
                 let id = session.id.clone();
                 let del_id = id.clone();
                 let active = current.as_deref() == Some(id.as_str());
+                let selected = widgets::mark(active, format!("on:session-{id}"));
                 div()
                     .flex()
                     .flex_none()
@@ -497,6 +498,7 @@ impl ChatView {
                     .rounded_lg()
                     .when(active, |this| this.bg(theme.accent_soft))
                     .hover(|s| s.bg(theme.hover))
+                    .children(selected)
                     .child(
                         div()
                             .id(format!("session-{id}"))
@@ -539,20 +541,7 @@ fn styled(inline: &Inline, theme: &Theme) -> StyledText {
     let highlights: Vec<_> = inline
         .spans
         .iter()
-        .map(|(range, style)| {
-            let highlight = match style {
-                Style::Bold => HighlightStyle {
-                    font_weight: Some(FontWeight::BOLD),
-                    ..Default::default()
-                },
-                Style::Code => HighlightStyle {
-                    color: Some(theme.accent),
-                    background_color: Some(theme.accent_soft),
-                    ..Default::default()
-                },
-            };
-            (range.clone(), highlight)
-        })
+        .map(|(range, style)| (range.clone(), highlight(*style, theme)))
         .collect();
     StyledText::new(inline.text.clone()).with_highlights(highlights)
 }
@@ -625,6 +614,20 @@ fn reply(message: usize, content: &str, theme: &Theme) -> gpui::Div {
         }))
 }
 
+fn highlight(style: Style, theme: &Theme) -> HighlightStyle {
+    match style {
+        Style::Bold => HighlightStyle {
+            font_weight: Some(FontWeight::BOLD),
+            ..Default::default()
+        },
+        Style::Code => HighlightStyle {
+            color: Some(theme.accent),
+            background_color: Some(theme.accent_soft),
+            ..Default::default()
+        },
+    }
+}
+
 fn attachment_icon(kind: attach::Kind) -> &'static str {
     match kind {
         attach::Kind::Audio => "mic",
@@ -640,7 +643,9 @@ fn attachment_view(a: &Attachment, theme: &Theme) -> gpui::AnyElement {
             .rounded_lg()
             .into_any_element();
     }
+    let name = a.name();
     div()
+        .debug_selector(move || format!("chip-{name}"))
         .flex()
         .gap_1()
         .items_center()
@@ -774,6 +779,7 @@ impl ChatView {
                 .py_1()
                 .rounded_lg()
                 .when(loaded, |this| this.bg(theme.accent_soft))
+                .children(widgets::mark(loaded, format!("on:pick-{id}")))
                 .child(
                     div()
                         .flex_1()
@@ -821,6 +827,10 @@ impl ChatView {
                 .when(self.selected_preset == choice, |this| {
                     this.bg(theme.accent_soft)
                 })
+                .children(widgets::mark(
+                    self.selected_preset == choice,
+                    format!("on:preset-{name}"),
+                ))
                 .child(name)
                 .on_click(cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
                     this.selected_preset = choice;
@@ -925,26 +935,13 @@ impl gpui::Render for ChatView {
             (l.loading.clone(), l.error.clone())
         });
         let active = crate::ui::active_model(cx);
-        let (model_icon, model_label) = match active.as_deref().map(engine::split_spec) {
-            _ if loading.is_some() => (
-                "bolt",
-                format!("Loading {}…", loading.clone().unwrap_or_default()),
-            ),
-            Some((id, Some(b))) => (b.id(), format!("{id} · {}", b.label())),
-            Some((id, None)) => ("cube", id.to_string()),
-            None => ("cube", "Choose a model".to_string()),
-        };
+        let (model_icon, model_label) = model_label(active.as_deref(), loading.as_deref());
         let preset_label = self
             .selected_preset
             .and_then(|i| self.presets.get(i))
             .map(|p| p.name.clone())
             .unwrap_or_default();
-        // Waiting for the first words of a reply.
-        let waiting = busy && messages.last().is_none_or(|m| m.role == Role::User);
-        let answered = messages
-            .iter()
-            .any(|m| m.usage.as_ref().map(|u| u.model.as_str()) == active.as_deref());
-        let slow = engine::slow_first_run(loading.is_some(), waiting, active.as_deref(), answered);
+        let slow = slow_hint(loading.is_some(), busy, &messages, active.as_deref());
         let hint = if slow {
             engine::SLOW_FIRST_RUN
         } else {
@@ -952,7 +949,8 @@ impl gpui::Render for ChatView {
         };
         // Stay at the newest message unless the user scrolled up.
         if messages.len() > self.last_count
-            || (busy && self.scroll.offset().y <= -self.scroll.max_offset().y + px(40.))
+            || (busy
+                && widgets::near_end(self.scroll.offset().y, self.scroll.max_offset().y, px(40.)))
         {
             self.scroll.scroll_to_bottom();
         }
@@ -1007,7 +1005,7 @@ impl gpui::Render for ChatView {
                             ))
                     })
                     .children(messages.into_iter().enumerate().map(|(i, m)| {
-                        let retry = !busy && i + 1 == count && m.role == Role::Assistant;
+                        let retry = can_retry(busy, i + 1 == count, &m.role);
                         div()
                             .flex()
                             .flex_col()
@@ -1219,6 +1217,33 @@ impl gpui::Render for ChatView {
     }
 }
 
+/// Icon and text of the model picker.
+fn model_label(active: Option<&str>, loading: Option<&str>) -> (&'static str, String) {
+    if let Some(id) = loading {
+        return ("bolt", format!("Loading {id}…"));
+    }
+    match active.map(engine::split_spec) {
+        Some((id, Some(b))) => (b.id(), format!("{id} · {}", b.label())),
+        Some((id, None)) => ("cube", id.to_string()),
+        None => ("cube", "Choose a model".to_string()),
+    }
+}
+
+/// Whether to warn that the first reply of an NPU model is slow.
+fn slow_hint(loading: bool, busy: bool, messages: &[ChatMsg], active: Option<&str>) -> bool {
+    // Waiting for the first words of a reply.
+    let waiting = busy && messages.last().is_none_or(|m| m.role == Role::User);
+    let answered = messages
+        .iter()
+        .any(|m| m.usage.as_ref().map(|u| u.model.as_str()) == active);
+    engine::slow_first_run(loading, waiting, active, answered)
+}
+
+/// Only the newest reply can be asked again, once the turn is over.
+fn can_retry(busy: bool, last: bool, role: &Role) -> bool {
+    !busy && last && *role == Role::Assistant
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1375,9 +1400,118 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod ui_tests {
     use super::*;
+    #[gpui::test]
+    fn the_model_menu_marks_the_loaded_model_and_its_backend(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        with_library(&sandbox, &view, cx);
+        cx.update(|_, cx| {
+            crate::ui::set_active_model(Some("alpha,gpu".into()), &sandbox.state(), cx)
+        });
+        click(cx, "chat-model");
+        settle(cx, |cx| shown(cx, "on:pick-alpha"));
+        assert!(!shown(cx, "on:pick-beta"));
+        assert!(shown(cx, "on:pick-alpha-Auto") && !shown(cx, "on:pick-alpha-GPU"));
+        assert!(shown(cx, "on:chat-gpu") && !shown(cx, "on:chat-npu"));
+
+        click(cx, "chat-preset");
+        view.update(cx, |v, cx| {
+            v.selected_preset = Some(0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!shown(cx, "on:preset-No preset"));
+    }
+
+    #[gpui::test]
+    fn text_and_file_chips_are_styled_by_kind(cx: &mut TestAppContext) {
+        let theme = cx.update(|cx| Theme::new(cx));
+        assert_eq!(
+            highlight(Style::Bold, &theme).font_weight,
+            Some(FontWeight::BOLD)
+        );
+        let code = highlight(Style::Code, &theme);
+        assert_eq!(
+            (code.color, code.background_color),
+            (Some(theme.accent), Some(theme.accent_soft))
+        );
+        assert_eq!(attachment_icon(attach::Kind::Audio), "mic");
+        assert_eq!(attachment_icon(attach::Kind::Text), "clip");
+    }
+
+    #[test]
+    fn the_picker_and_the_hints_follow_the_conversation() {
+        assert_eq!(model_label(Some("a,gpu"), None), ("gpu", "a · GPU".into()));
+        assert_eq!(model_label(Some("a"), None), ("cube", "a".into()));
+        assert_eq!(model_label(None, None), ("cube", "Choose a model".into()));
+        assert_eq!(
+            model_label(Some("a"), Some("b")),
+            ("bolt", "Loading b…".into())
+        );
+
+        let npu = Some("a,npu");
+        let question = [msg(Role::User, "q")];
+        let mut reply = msg(Role::Assistant, "r");
+        reply.usage = Some(crate::stats::Record {
+            model: "a,npu".into(),
+            ..crate::stats::Record::default()
+        });
+        assert!(slow_hint(false, true, &question, npu));
+        assert!(
+            !slow_hint(false, false, &question, npu),
+            "nothing is running"
+        );
+        assert!(!slow_hint(false, true, &[msg(Role::Assistant, "r")], npu));
+        assert!(!slow_hint(false, true, &[reply, msg(Role::User, "q")], npu));
+
+        assert!(can_retry(false, true, &Role::Assistant));
+        assert!(!can_retry(true, true, &Role::Assistant));
+        assert!(!can_retry(false, false, &Role::Assistant));
+        assert!(!can_retry(false, true, &Role::User));
+    }
+
+    #[gpui::test]
+    fn choices_are_marked_and_unusable_buttons_are_off(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        assert!(shown(cx, "off:chat-send"), "nothing typed");
+
+        view.update(cx, |v, cx| {
+            v.state.busy = true;
+            v.start("again".into(), None, cx);
+            assert!(!v.sending, "a reply is still being written");
+            v.state.busy = false;
+        });
+
+        let file = sandbox.dir.path().join("here.png");
+        std::fs::write(&file, include_bytes!("../../icons/128x128@2x.png")).unwrap();
+        let mut question = msg(Role::User, "q");
+        question.attachments = ["here.png", "gone.png", "here.txt"]
+            .map(|name| Attachment::new(sandbox.dir.path().join(name)))
+            .into();
+        set_msgs(&view, vec![question], cx);
+        assert!(!shown(cx, "chip-here.png"), "shown as a picture");
+        assert!(shown(cx, "chip-gone.png") && shown(cx, "chip-here.txt"));
+
+        view.update(cx, |v, cx| {
+            v.sessions = ["one", "two"]
+                .map(|id| Session::from_msgs(id, Vec::new()))
+                .into();
+            v.current_session = Some("two".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, "on:session-two") && !shown(cx, "on:session-one"));
+
+        click(cx, "chat-preset");
+        assert!(shown(cx, "on:preset-No preset"));
+        click(cx, "chat-preset");
+    }
+
     use crate::ui::testing::*;
     use gpui::{TestAppContext, VisualTestContext};
 

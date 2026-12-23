@@ -208,6 +208,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn speeds_need_both_tokens_and_time() {
+        let record = |prompt, completion, reasoning, first, total| Record {
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            reasoning_tokens: reasoning,
+            first_token_ms: first,
+            total_ms: total,
+            ..Record::default()
+        };
+        assert_eq!(record(10, 1, 0, 0, 0).prefill_tps(), None);
+        assert_eq!(record(0, 11, 5, 500, 1000).decode_tps(), Some(11.));
+        assert_eq!(record(0, 11, 0, 500, 1000).decode_tps(), Some(20.));
+        assert_eq!(record(0, 11, 0, 500, 500).decode_tps(), None);
+        assert_eq!(record(0, 1, 0, 500, 1000).decode_tps(), None);
+
+        let two = [record(3, 4, 0, 100, 1100), record(5, 7, 0, 100, 1100)];
+        let sum = summarize(&two);
+        assert_eq!((sum.prompt_tokens, sum.completion_tokens), (8, 11));
+        assert_eq!(
+            summarize(&[record(0, 1, 0, 100, 1100)]).generation_tps,
+            None
+        );
+        assert_eq!(summarize(&[record(0, 9, 0, 100, 100)]).generation_tps, None);
+    }
+
+    #[test]
     fn lines_that_are_not_requests_are_not_counted() {
         let log = "no bracket\n[no request\n[nospace] \"POST /v1/x HTTP/1.1\" 200 -\n\
                    [22/Dec/2026 xx:00:00] \"POST /v1/x HTTP/1.1\" 200 -\n\

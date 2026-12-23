@@ -359,8 +359,11 @@ impl ModelsView {
     fn model_row(&self, row: &ModelRow, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let id = row.id.clone();
         let chosen = self.choice.get(&id).copied();
-        let loaded =
-            crate::ui::active_model(cx).is_some_and(|spec| engine::split_spec(&spec).0 == id);
+        let load = load_label(
+            self.loading.as_deref(),
+            crate::ui::active_model(cx).as_deref(),
+            &id,
+        );
         let options = [
             (None, "spark", "Auto"),
             (Some(Backend::Gpu), "gpu", "GPU"),
@@ -415,13 +418,7 @@ impl ModelsView {
                     .child(widgets::button(
                         format!("load-{id}"),
                         Some("play"),
-                        if self.loading.as_deref() == Some(id.as_str()) {
-                            "Loading…"
-                        } else if loaded {
-                            "Reload"
-                        } else {
-                            "Load"
-                        },
+                        load,
                         Kind::Primary,
                         self.loading.is_some(),
                         theme,
@@ -585,6 +582,18 @@ impl gpui::Render for ModelsView {
 }
 
 #[cfg(unix)]
+/// What a model's load button says, given the model being loaded and the spec
+/// of the one the server holds.
+fn load_label(loading: Option<&str>, active: Option<&str>, id: &str) -> &'static str {
+    if loading == Some(id) {
+        "Loading…"
+    } else if active.is_some_and(|spec| engine::split_spec(spec).0 == id) {
+        "Reload"
+    } else {
+        "Load"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,9 +631,43 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod ui_tests {
     use super::*;
+    #[test]
+    fn the_load_button_says_what_it_will_do() {
+        assert_eq!(load_label(Some("a"), Some("a,gpu"), "a"), "Loading…");
+        assert_eq!(load_label(Some("b"), Some("a,gpu"), "a"), "Reload");
+        assert_eq!(load_label(None, Some("b"), "a"), "Load");
+        assert_eq!(load_label(None, None, "a"), "Load");
+    }
+
+    #[gpui::test]
+    fn forms_are_closed_or_disabled_until_usable(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        idle(&view, cx);
+        assert!(!shown(cx, "models-rename"), "rows start closed");
+        assert!(shown(cx, "off:models-import"), "nothing to import yet");
+        click(cx, "more-alpha");
+        assert!(shown(cx, "off:models-rename"), "no new name yet");
+        view.update(cx, |v, cx| {
+            v.rename_new.update(cx, |i, cx| i.set_content("gamma", cx));
+            v.import_source
+                .update(cx, |i, cx| i.set_content("some/repo", cx));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!shown(cx, "off:models-rename"));
+        view.update(cx, |v, cx| {
+            v.refresh(cx);
+            assert!(v.busy_list);
+        });
+        idle(&view, cx);
+        assert!(view.read_with(cx, |v, _| !v.busy_list));
+    }
+
     use crate::ui::testing::*;
 
     fn open<'a>(

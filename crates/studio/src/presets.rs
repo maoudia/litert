@@ -51,6 +51,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_empty_list_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("presets.toml"), "preset = []").unwrap();
+        assert_eq!(load(dir.path()), builtin());
+    }
+
+    #[test]
     fn missing_file_gives_defaults() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(load(dir.path()), builtin());

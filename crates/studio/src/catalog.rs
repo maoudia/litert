@@ -232,6 +232,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn filters_match_the_repo_or_the_file_and_nvidia_uses_the_named_repo() {
+        let file = |repo: &str, file: &str| CatalogFile {
+            repo: repo.into(),
+            file: file.into(),
+            size: 1,
+            downloads: 0,
+        };
+        let rtx = file(
+            "litert-community/gemma-4-26B-A4B-it-litert-lm",
+            "gemma.litertlm",
+        );
+        let other = file("litert-community/Alpha", "beta.litertlm");
+        assert!(for_vendor(&rtx, Npu::Nvidia));
+        assert!(!for_vendor(&other, Npu::Nvidia));
+        let files = [rtx, other];
+        let found = |needle: &str| filter(&files, needle, None, false, None).len();
+        assert_eq!((found("alpha"), found("beta"), found("nowhere")), (1, 1, 0));
+        assert_eq!(cli_base(), base_from(|name| std::env::var_os(name)));
+        assert!(cli_base().is_some_and(|dir| !dir.as_os_str().is_empty()));
+    }
+
+    #[test]
+    fn chat_only_hides_other_models() {
+        let file = |repo: &str| CatalogFile {
+            repo: repo.into(),
+            file: "m.litertlm".into(),
+            size: 1,
+            downloads: 0,
+        };
+        let files = [
+            file("x/gemma-4-E2B-it-litert-lm"),
+            file("x/embedding-model"),
+        ];
+        let kept = filter(&files, "", None, true, None);
+        assert!(!kept.is_empty() && kept.iter().all(|f| is_chat(&f.repo)));
+    }
+
+    #[test]
     fn core_ai_builds_run_only_on_apple() {
         assert_eq!(runnable("m_coreai.litertlm"), cfg!(target_os = "macos"));
     }

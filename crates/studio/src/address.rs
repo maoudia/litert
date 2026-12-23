@@ -20,11 +20,14 @@ fn hostname() -> Option<String> {
     .clone()
 }
 
-/// The address of the default network interface. Connecting a UDP socket
+/// A documentation address: never answers, only picks the default route.
+const ROUTE: &str = "192.0.2.1:80";
+
+/// The address of the interface that reaches `route`. Connecting a UDP socket
 /// only picks a route; nothing is sent.
-fn lan_ip() -> Option<String> {
+fn lan_ip(route: &str) -> Option<String> {
     let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-    socket.connect("192.0.2.1:80").ok()?;
+    socket.connect(route).ok()?;
     let ip = socket.local_addr().ok()?.ip();
     (!ip.is_unspecified()).then(|| ip.to_string())
 }
@@ -36,7 +39,7 @@ pub fn choices(listen: &str) -> Vec<String> {
             .map(String::from)
             .into_iter()
             .chain(hostname())
-            .chain(lan_ip())
+            .chain(lan_ip(ROUTE))
             .collect(),
         "127.0.0.1" | "localhost" => vec![listen.into(), "127.0.0.1".into(), "localhost".into()],
         _ => vec![listen.into()],
@@ -74,10 +77,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_computer_is_named_as_the_system_names_it() {
+        let out = Command::new("hostname").output().unwrap().stdout;
+        assert_eq!(hostname().unwrap(), String::from_utf8(out).unwrap().trim());
+        assert_eq!(lan_ip("127.0.0.1:80").as_deref(), Some("127.0.0.1"));
+        assert_eq!(lan_ip("not an address"), None);
+    }
+
+    #[test]
     fn a_wildcard_offers_this_computers_names_once() {
         let all = choices("0.0.0.0");
         assert_eq!(all[..2], ["127.0.0.1", "localhost"]);
-        for name in hostname().into_iter().chain(lan_ip()) {
+        for name in hostname().into_iter().chain(lan_ip(ROUTE)) {
             assert!(all.contains(&name), "{name} missing from {all:?}");
         }
         assert_eq!(choices("::"), all);

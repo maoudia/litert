@@ -126,11 +126,7 @@ impl LogView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let (fg, bg) = match e.level {
-            Level::Error => (theme.danger, theme.danger_bg),
-            Level::Warn => (theme.warn, theme.warn_bg),
-            _ => (theme.muted, theme.hover),
-        };
+        let (fg, bg) = level_colors(e.level, theme);
         let open = self.open.contains(&i);
         let detail = e.detail.filter(|_| open);
         div()
@@ -197,7 +193,11 @@ impl gpui::Render for LogView {
             .map(|(i, e)| self.row(i, e, &theme, cx))
             .collect();
         // Follow the tail unless the user scrolled up.
-        if self.scroll.offset().y <= -self.scroll.max_offset().y + gpui::px(24.) {
+        if widgets::near_end(
+            self.scroll.offset().y,
+            self.scroll.max_offset().y,
+            gpui::px(24.),
+        ) {
             self.scroll.scroll_to_bottom();
         }
         div()
@@ -227,6 +227,7 @@ impl gpui::Render for LogView {
                             .cursor_pointer()
                             .text_color(if active { theme.accent } else { theme.muted })
                             .when(active, |this| this.bg(theme.accent_soft))
+                            .children(widgets::mark(active, format!("on:level-{label}")))
                             .child(label)
                             .on_click(cx.listener(move |view, _: &gpui::ClickEvent, _w, cx| {
                                 view.set_level(level, cx);
@@ -279,9 +280,43 @@ impl gpui::Render for LogView {
     }
 }
 
-#[cfg(all(test, unix))]
+/// Text and background of a level badge.
+fn level_colors(level: Level, theme: &Theme) -> (gpui::Hsla, gpui::Hsla) {
+    match level {
+        Level::Error => (theme.danger, theme.danger_bg),
+        Level::Warn => (theme.warn, theme.warn_bg),
+        _ => (theme.muted, theme.hover),
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
 mod ui_tests {
     use super::*;
+    #[gpui::test]
+    fn the_chosen_level_is_the_marked_one(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, cx| LogView::new(None, cx));
+        roomy(cx);
+        assert!(shown(cx, "on:level-INFO") && !shown(cx, "on:level-WARN"));
+    }
+
+    #[gpui::test]
+    fn levels_have_their_colours(cx: &mut gpui::TestAppContext) {
+        let theme = cx.update(|cx| Theme::new(cx));
+        assert_eq!(
+            level_colors(Level::Error, &theme),
+            (theme.danger, theme.danger_bg)
+        );
+        assert_eq!(
+            level_colors(Level::Warn, &theme),
+            (theme.warn, theme.warn_bg)
+        );
+        assert_eq!(
+            level_colors(Level::Info, &theme),
+            (theme.muted, theme.hover)
+        );
+    }
+
     use crate::ui::testing::*;
 
     const LOG: &str = concat!(

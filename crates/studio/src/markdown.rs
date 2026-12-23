@@ -101,6 +101,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn empty_markers_and_words_before_a_dot_stay_literal() {
+        assert_eq!(inline("a `` b").text, "a `` b");
+        assert!(inline("a `` b").spans.is_empty());
+        assert_eq!(bullet("foo. bar"), None);
+    }
+
+    #[test]
     fn splits_blocks_and_keeps_code_verbatim() {
         let b = parse("# Title\n\nText\nmore\n\n- one\n2. two\n```rs\nlet a = **1**;\n\n```\nend");
         assert_eq!(b.len(), 6, "{b:?}");

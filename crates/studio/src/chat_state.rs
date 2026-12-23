@@ -1,7 +1,7 @@
 //! Pure chat reducer: folds streamed [`ChatEvent`]s into the conversation
 //! state. Port of the former Svelte `chatState.ts` with the same behaviour.
 
-use crate::attach::{Attachment, Kind};
+use crate::attach::Attachment;
 use crate::chat::ChatEvent;
 use crate::stats::Record;
 
@@ -66,12 +66,7 @@ impl ChatState {
                 },
                 content: m.content.clone(),
                 // A file moved since it was sent is left out of the history.
-                parts: m
-                    .attachments
-                    .iter()
-                    .filter(|a| a.kind != Kind::Text || a.path.exists())
-                    .filter_map(|a| a.part().ok())
-                    .collect(),
+                parts: m.attachments.iter().filter_map(|a| a.part().ok()).collect(),
             })
             .collect()
     }
