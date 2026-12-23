@@ -199,8 +199,8 @@ jobs:
   mutation-app:
     # The CLI and the Studio, UI included: every mutant must be caught. macOS,
     # where the whole UI is compiled and tested; sharded because the Studio
-    # has about a thousand mutants.
-    timeout-minutes: 180
+    # has about a thousand mutants. A shard takes up to 3 h on these runners.
+    timeout-minutes: 300
     runs-on: macos-latest
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push'
     strategy:
