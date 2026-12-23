@@ -83,6 +83,21 @@
           "path": "crates/studio/Cargo.toml",
           "type": "toml",
           "jsonpath": "$.dependencies.lmkit-core.version"
+        },
+        {
+          "path": "Cargo.lock",
+          "type": "toml",
+          "jsonpath": "$.package[?(@.name.value=='lmkit-core')].version"
+        },
+        {
+          "path": "Cargo.lock",
+          "type": "toml",
+          "jsonpath": "$.package[?(@.name.value=='lmkit-cli')].version"
+        },
+        {
+          "path": "Cargo.lock",
+          "type": "toml",
+          "jsonpath": "$.package[?(@.name.value=='lmkit-studio')].version"
         }
       ]
     }
