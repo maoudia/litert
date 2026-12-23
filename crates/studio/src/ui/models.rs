@@ -581,7 +581,6 @@ impl gpui::Render for ModelsView {
     }
 }
 
-#[cfg(unix)]
 /// What a model's load button says, given the model being loaded and the spec
 /// of the one the server holds.
 fn load_label(loading: Option<&str>, active: Option<&str>, id: &str) -> &'static str {
@@ -595,6 +594,7 @@ fn load_label(loading: Option<&str>, active: Option<&str>, id: &str) -> &'static
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

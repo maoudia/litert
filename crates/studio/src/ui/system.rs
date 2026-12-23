@@ -27,6 +27,7 @@ fn output(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+#[cfg(any(test, target_os = "macos"))]
 /// Active + wired + compressed pages, the way Activity Monitor adds them.
 fn used_memory(vm_stat: &str) -> Option<u64> {
     let page: u64 = vm_stat
@@ -48,6 +49,7 @@ fn used_memory(vm_stat: &str) -> Option<u64> {
     )
 }
 
+#[cfg(any(test, target_os = "macos"))]
 /// The first `"key"=number` in `ioreg` output.
 fn ioreg_number(ioreg: &str, key: &str) -> Option<u64> {
     let rest = ioreg.split_once(&format!("\"{key}\"="))?.1;
@@ -55,6 +57,7 @@ fn ioreg_number(ioreg: &str, key: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+#[cfg(any(test, target_os = "macos"))]
 /// `ps` gives one percentage per process, where 100 is one core.
 fn cpu_percent(ps: &str, cores: usize) -> u64 {
     let total: f64 = ps
@@ -148,6 +151,7 @@ mod reading_tests {
 
     #[test]
     fn a_live_process_and_the_host_are_read() {
+        #[cfg_attr(not(unix), allow(unused_variables))]
         let r = read(Some(std::process::id()));
         #[cfg(unix)]
         {
