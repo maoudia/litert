@@ -96,7 +96,10 @@ mod tests {
             let i = list.iter().find(|i| i.name == name).unwrap();
             i.command.clone().unwrap_or_default()
         };
-        assert!(command("OpenCode").starts_with("OPENCODE_CONFIG='/s t/opencode.json'"));
+        // The separator is the platform's.
+        let config = Path::new("/s t").join("opencode.json");
+        let expected = format!("OPENCODE_CONFIG='{}'", config.display());
+        assert!(command("OpenCode").starts_with(&expected));
         assert!(command("OpenCode").ends_with("-m 'lmkit/m,npu'"));
         assert!(command("Codex").contains("wire_api=responses"));
         assert!(command("Claude Code").is_empty());
