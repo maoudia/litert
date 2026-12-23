@@ -1,6 +1,6 @@
 [package]
 name = "lmkit-studio"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Desktop studio for the LiteRT-LM server: server control, chat, models, settings"
 authors = ["Moncef AOUDIA <aoudiamoncef@users.noreply.github.com>"]
@@ -12,7 +12,7 @@ name = "lmkit_studio"
 path = "src/lib.rs"
 
 [dependencies]
-lmkit-core = { path = "../core", version = "0.3.0" }
+lmkit-core = { path = "../core", version = "0.4.0" }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
 async-channel = { workspace = true }
