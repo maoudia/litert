@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/maoudia/litertlm-tools/compare/v0.4.0...v0.4.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **release:** keep Cargo.lock in step with the version bump ([05c8879](https://github.com/maoudia/litertlm-tools/commit/05c8879ca7e2adab37c25c62efc9c432e562c54e))
+
 ## [0.4.0](https://github.com/maoudia/litertlm-tools/compare/v0.3.0...v0.4.0) (2026-12-23)
 
 
