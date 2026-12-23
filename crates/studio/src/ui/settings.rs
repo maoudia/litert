@@ -376,9 +376,22 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod ui_tests {
     use super::*;
+    #[gpui::test]
+    fn the_saved_backend_is_the_marked_one(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        std::fs::write(config::path(&sandbox.state()), "backend = \"cpu\"\n").unwrap();
+        let state = sandbox.env.state_dir.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| SettingsView::from_state_dir(state, cx));
+        roomy(cx);
+        view.update(cx, |v, cx| v.load(cx));
+        cx.run_until_parked();
+        assert!(shown(cx, "on:CPU") && !shown(cx, "on:GPU"));
+    }
+
     use crate::ui::testing::*;
 
     #[gpui::test]

@@ -3,8 +3,8 @@
 use std::borrow::Cow;
 
 use gpui::{
-    App, AssetSource, ClickEvent, Div, FontWeight, Hsla, SharedString, Stateful, Svg, Window, div,
-    prelude::*, px, svg,
+    App, AssetSource, ClickEvent, Div, FontWeight, Hsla, Pixels, SharedString, Stateful, Svg,
+    Window, div, prelude::*, px, svg,
 };
 
 use super::theme::Theme;
@@ -202,6 +202,7 @@ fn build_button(
         Kind::Danger => (theme.danger_bg, theme.danger, theme.danger_bg),
     };
     let selector = id.to_string();
+    let selector_off = selector.clone();
     div()
         .id(id)
         .debug_selector(move || selector)
@@ -219,6 +220,7 @@ fn build_button(
         .text_color(fg)
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
+        .children(mark(disabled, format!("off:{selector_off}")))
         .when_some(icon_name, |this, name| this.child(icon(name, 15., fg)))
         .when(!label.is_empty(), |this| this.child(label))
         .when(disabled, |this| this.opacity(0.45))
@@ -241,6 +243,7 @@ pub fn segment(
     let fg = if active { theme.accent } else { theme.muted };
     let id: SharedString = id.into();
     let selector = id.to_string();
+    let selected = mark(active, format!("on:{id}"));
     let label: SharedString = label.into();
     div()
         .id(id)
@@ -257,6 +260,7 @@ pub fn segment(
         .when(active, |this| this.bg(theme.accent_soft))
         .cursor_pointer()
         .hover(|s| s.bg(theme.hover))
+        .children(selected)
         .child(icon(icon_name, 14., fg))
         .when(!label.is_empty(), |this| this.child(label))
         .on_click(on_click)
@@ -324,9 +328,74 @@ pub fn error_banner(message: &str, theme: &Theme) -> Div {
         .child(message.to_string())
 }
 
+/// A dot no one sees that lets the UI tests read a state shown only by colour
+/// or opacity: `on:{id}` for the selected control, `off:{id}` for a disabled one.
+pub fn mark(on: bool, name: String) -> Option<Div> {
+    on.then(|| div().absolute().size_px().debug_selector(move || name))
+}
+
+/// Whether a list scrolled to `offset` out of `max` is within `slack` of its
+/// end, so it should keep following new lines.
+pub fn near_end(offset: Pixels, max: Pixels, slack: Pixels) -> bool {
+    offset <= -max + slack
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Context, TestAppContext, px};
+
+    struct Controls;
+
+    impl gpui::Render for Controls {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let theme = Theme::new(cx);
+            let pill = |id: &'static str, label: &'static str, disabled| {
+                button(
+                    id,
+                    Some("trash"),
+                    label,
+                    Kind::Plain,
+                    disabled,
+                    &theme,
+                    |_, _, _| {},
+                )
+            };
+            div()
+                .flex()
+                .items_start()
+                .child(pill("bare", "", true))
+                .child(pill("named", "a long label", false))
+                .child(segment("seg-bare", "cpu", "", false, &theme, |_, _, _| {}))
+                .child(segment(
+                    "seg-named",
+                    "cpu",
+                    "a long label",
+                    true,
+                    &theme,
+                    |_, _, _| {},
+                ))
+        }
+    }
+
+    #[gpui::test]
+    fn labels_take_room_and_states_are_marked(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| Controls);
+        cx.run_until_parked();
+        let mut width = |id| cx.debug_bounds(id).unwrap().size.width;
+        assert!(width("named") > width("bare") + px(40.));
+        assert!(width("seg-named") > width("seg-bare") + px(40.));
+        assert!(cx.debug_bounds("off:bare").is_some() && cx.debug_bounds("off:named").is_none());
+        assert!(cx.debug_bounds("on:seg-named").is_some());
+        assert!(cx.debug_bounds("on:seg-bare").is_none());
+    }
+
+    #[test]
+    fn a_list_follows_only_near_its_end() {
+        let near = |offset| near_end(px(offset), px(100.), px(40.));
+        assert!(near(-100.) && near(-60.));
+        assert!(!near(-59.) && !near(0.));
+    }
 
     #[test]
     fn every_icon_is_served_as_svg() {

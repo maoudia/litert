@@ -59,11 +59,7 @@ impl IntegrateView {
                         widgets::button(
                             format!("copy-{name}"),
                             None,
-                            if self.copied == Some(name) {
-                                "Copied"
-                            } else {
-                                "Copy"
-                            },
+                            copy_label(self.copied, name),
                             Kind::Primary,
                             false,
                             theme,
@@ -158,9 +154,24 @@ impl gpui::Render for IntegrateView {
     }
 }
 
-#[cfg(all(test, unix))]
+fn copy_label(copied: Option<&str>, name: &str) -> &'static str {
+    if copied == Some(name) {
+        "Copied"
+    } else {
+        "Copy"
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
 mod ui_tests {
     use super::*;
+    #[test]
+    fn only_the_copied_command_says_so() {
+        assert_eq!(copy_label(Some("a"), "a"), "Copied");
+        assert_eq!(copy_label(Some("a"), "b"), "Copy");
+    }
+
     use crate::ui::testing::*;
 
     #[gpui::test]

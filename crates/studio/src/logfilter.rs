@@ -148,6 +148,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_search_finds_a_line_without_detail() {
+        assert_eq!(entries("model loaded", "loaded", Level::Trace).len(), 1);
+    }
+
+    #[test]
     fn levels_come_from_the_words_and_the_status() {
         let one = |line: &str| parse_line(line);
         let at = |rest: &str| format!("127.0.0.1 - - [22/Dec/2026 22:02:53] {rest}");

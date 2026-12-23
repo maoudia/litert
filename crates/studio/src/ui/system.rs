@@ -77,9 +77,7 @@ fn host(r: &mut Readings) {
             std::thread::available_parallelism().map_or(1, |n| n.get()),
         )
     });
-    r.milliwatts = output("ioreg", &["-rw0", "-c", "AppleSmartBattery"])
-        .and_then(|s| ioreg_number(&s, "SystemLoad"))
-        .filter(|mw| *mw > 0);
+    r.milliwatts = output("ioreg", &["-rw0", "-c", "AppleSmartBattery"]).and_then(|s| power(&s));
 }
 
 // The other platforms have no unprivileged source for these yet.
@@ -110,6 +108,12 @@ pub fn gigabytes(bytes: u64) -> String {
     }
 }
 
+/// The power drawn, in milliwatts; a battery that reports none says zero.
+#[cfg(target_os = "macos")]
+fn power(ioreg: &str) -> Option<u64> {
+    ioreg_number(ioreg, "SystemLoad").filter(|mw| *mw > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +139,12 @@ mod tests {
 #[cfg(test)]
 mod reading_tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_battery_that_draws_nothing_reports_no_power() {
+        assert_eq!(power("\"SystemLoad\"=0"), None);
+        assert_eq!(power("\"SystemLoad\"=1"), Some(1));
+    }
 
     #[test]
     fn a_live_process_and_the_host_are_read() {

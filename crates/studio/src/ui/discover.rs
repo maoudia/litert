@@ -58,6 +58,11 @@ impl DiscoverView {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn scanning(&self) -> bool {
+        self.scanning
+    }
+
     /// Read the catalog once; rows appear as each repo's sizes arrive.
     pub fn scan(&mut self, cx: &mut Context<Self>) {
         if self.scanning || !self.files.is_empty() {
@@ -183,18 +188,13 @@ impl DiscoverView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let key = format!("{}/{}", file.repo, file.file);
-        let busy = self.downloading.as_deref() == Some(key.as_str());
         let name = file
             .repo
             .rsplit('/')
             .next()
             .unwrap_or(&file.repo)
             .to_string();
-        let size = if file.size < GB {
-            format!("{} MB", file.size / 1_000_000)
-        } else {
-            format!("{:.1} GB", file.size as f64 / GB as f64)
-        };
+        let size = size_label(file.size);
         let npu = catalog::npu(&file.file);
         let usable = catalog::runnable(&file.file);
         widgets::card(theme)
@@ -235,18 +235,13 @@ impl DiscoverView {
             .child(widgets::button(
                 format!("get-{i}"),
                 Some("download"),
-                if busy {
-                    // Past the last byte, the CLI still registers the model.
-                    if self.fetched >= file.size {
-                        "Installing…".to_string()
-                    } else {
-                        format!("{}%", self.fetched * 100 / file.size.max(1))
-                    }
-                } else if usable {
-                    "Get".to_string()
-                } else {
-                    "Other hardware".to_string()
-                },
+                get_label(
+                    self.downloading.as_deref(),
+                    &key,
+                    usable,
+                    self.fetched,
+                    file.size,
+                ),
                 Kind::Plain,
                 self.downloading.is_some() || !usable,
                 theme,
@@ -351,16 +346,12 @@ impl gpui::Render for DiscoverView {
             .child(div().flex_none().child(self.search.clone()))
             .child(div().flex().flex_wrap().gap_2().child(sizes).child(kinds))
             .child(div().flex().flex_wrap().child(vendors))
-            .child(div().text_xs().text_color(theme.muted).child(
-                match self.vendor {
-                    Some(Npu::Nvidia) => {
-                        "TensorRT RTX speeds up this model on GeForce RTX, on Windows and Linux."
-                    }
-                    Some(Npu::Apple) => "Core AI runs on the Apple Neural Engine: load with NPU.",
-                    Some(Npu::Intel) => "OpenVINO builds for the NPU of Intel Core Ultra.",
-                    _ => "\"Runs here\" hides builds made for other hardware.",
-                },
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted)
+                    .child(vendor_note(self.vendor)),
+            )
             .when_some(self.error.as_deref(), |this, e| {
                 this.child(widgets::error_banner(e, &theme))
             })
@@ -374,9 +365,77 @@ impl gpui::Render for DiscoverView {
     }
 }
 
-#[cfg(all(test, unix))]
+fn size_label(bytes: u64) -> String {
+    if bytes < GB {
+        format!("{} MB", bytes / 1_000_000)
+    } else {
+        format!("{:.1} GB", bytes as f64 / GB as f64)
+    }
+}
+
+/// What a row's button says while `downloading` is being fetched.
+fn get_label(
+    downloading: Option<&str>,
+    key: &str,
+    usable: bool,
+    fetched: u64,
+    size: u64,
+) -> String {
+    if downloading != Some(key) {
+        return if usable { "Get" } else { "Other hardware" }.into();
+    }
+    // Past the last byte, the CLI still registers the model.
+    if fetched >= size {
+        "Installing…".into()
+    } else {
+        format!("{}%", fetched * 100 / size.max(1))
+    }
+}
+
+fn vendor_note(vendor: Option<Npu>) -> &'static str {
+    match vendor {
+        Some(Npu::Nvidia) => {
+            "TensorRT RTX speeds up this model on GeForce RTX, on Windows and Linux."
+        }
+        Some(Npu::Apple) => "Core AI runs on the Apple Neural Engine: load with NPU.",
+        Some(Npu::Intel) => "OpenVINO builds for the NPU of Intel Core Ultra.",
+        _ => "\"Runs here\" hides builds made for other hardware.",
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
 mod ui_tests {
     use super::*;
+    #[gpui::test]
+    fn the_chosen_filters_are_the_marked_ones(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (_, cx) = open(&sandbox, cx);
+        for (on, off) in [
+            ("on:Lite ≤ 1 GB", "on:Any size"),
+            ("on:Chat", "on:All kinds"),
+            ("on:Runs here", "on:Apple"),
+        ] {
+            assert!(shown(cx, on) && !shown(cx, off), "{on}");
+        }
+    }
+
+    #[test]
+    fn rows_say_the_size_and_the_progress() {
+        assert_eq!(size_label(999_999_999), "999 MB");
+        assert_eq!(size_label(1_000_000_000), "1.0 GB");
+        assert_eq!(size_label(2_500_000_000), "2.5 GB");
+        let label = |key, usable, fetched| get_label(key, "r/f", usable, fetched, 200);
+        assert_eq!(label(None, true, 0), "Get");
+        assert_eq!(label(Some("other"), false, 0), "Other hardware");
+        assert_eq!(label(Some("r/f"), true, 50), "25%");
+        assert_eq!(label(Some("r/f"), true, 200), "Installing…");
+        assert!(vendor_note(Some(Npu::Nvidia)).starts_with("TensorRT"));
+        assert!(vendor_note(Some(Npu::Apple)).starts_with("Core AI"));
+        assert!(vendor_note(Some(Npu::Intel)).starts_with("OpenVINO"));
+        assert!(vendor_note(None).starts_with("\"Runs here\""));
+    }
+
     use crate::ui::testing::*;
     use std::time::Duration;
 

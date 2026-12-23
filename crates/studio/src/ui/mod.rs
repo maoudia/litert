@@ -9,7 +9,8 @@ pub mod models;
 pub mod server;
 pub mod settings;
 pub mod system;
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 pub(crate) mod testing;
 pub mod text_input;
 pub mod theme;
@@ -307,10 +308,13 @@ impl Shell {
                         .text_sm()
                         .text_color(fg)
                         .cursor_pointer()
-                        .when(active, |this| {
-                            this.bg(theme.accent).font_weight(FontWeight::SEMIBOLD)
+                        .map(|this| {
+                            if active {
+                                this.bg(theme.accent).font_weight(FontWeight::SEMIBOLD)
+                            } else {
+                                this.hover(|s| s.bg(theme.hover))
+                            }
                         })
-                        .when(!active, |this| this.hover(|s| s.bg(theme.hover)))
                         .child(widgets::icon(
                             icon,
                             17.,
@@ -488,12 +492,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// Bind the shortcuts, open the window and start polling; quit after
-/// `quit_after` when one is given.
-pub fn launch(env: Env, quit_after: Option<Duration>, cx: &mut App) {
-    cx.bind_keys(key_bindings());
+fn window_options(cx: &App) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
-    let options = WindowOptions {
+    WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
             title: Some("LMKit Studio".into()),
@@ -502,7 +503,14 @@ pub fn launch(env: Env, quit_after: Option<Duration>, cx: &mut App) {
         }),
         window_min_size: Some(size(px(820.), px(560.))),
         ..Default::default()
-    };
+    }
+}
+
+/// Bind the shortcuts, open the window and start polling; quit after
+/// `quit_after` when one is given.
+pub fn launch(env: Env, quit_after: Option<Duration>, cx: &mut App) {
+    cx.bind_keys(key_bindings());
+    let options = window_options(cx);
     let opening = cx.open_window(options, |window, cx| {
         window
             .observe_window_appearance(|window, _| window.refresh())
@@ -600,9 +608,57 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod ui_tests {
     use super::*;
+    #[gpui::test]
+    fn the_window_has_its_frame(cx: &mut gpui::TestAppContext) {
+        let options = cx.update(|cx| window_options(cx));
+        assert!(matches!(
+            options.window_bounds,
+            Some(WindowBounds::Windowed(_))
+        ));
+        assert_eq!(options.titlebar.unwrap().title.unwrap(), "LMKit Studio");
+        assert_eq!(options.window_min_size, Some(size(px(820.), px(560.))));
+    }
+
+    #[gpui::test]
+    fn opening_a_page_loads_what_it_shows(cx: &mut gpui::TestAppContext) {
+        let _guard = theme::mode_lock();
+        let sandbox = Sandbox::new();
+        let (shell, cx) = open(&sandbox, cx);
+        click(cx, "theme-light");
+        assert!(shown(cx, "on:theme-light") && !shown(cx, "on:theme-dark"));
+        click(cx, "theme-system");
+
+        let log = lmkit_core::supervisor::log_file(&sandbox.state());
+        std::fs::write(log, "ready\n").unwrap();
+        let page = |cx: &mut gpui::VisualTestContext, tab| {
+            shell.update(cx, |s, cx| s.set_tab(tab, cx));
+            cx.run_until_parked();
+        };
+        let logged = |cx: &mut gpui::VisualTestContext| {
+            shell.read_with(cx, |s, cx| s.server.read(cx).log.read(cx).raw.clone())
+        };
+        let server_page =
+            |cx: &mut gpui::VisualTestContext| shell.read_with(cx, |s, cx| s.server.read(cx).page);
+        let listed = || sandbox.argv().matches("list").count();
+
+        page(cx, Tab::Settings);
+        assert_eq!((logged(cx).as_str(), listed()), ("", 0));
+        page(cx, Tab::Network);
+        assert!(server_page(cx) == Page::Server);
+        page(cx, Tab::Server);
+        assert!(server_page(cx) == Page::Status);
+        page(cx, Tab::Logs);
+        assert_eq!(logged(cx), "ready");
+        page(cx, Tab::Downloads);
+        assert!(!shell.read_with(cx, |s, cx| s.discover.read(cx).scanning()));
+        page(cx, Tab::Models);
+        settle(cx, |_| listed() > 0);
+    }
+
     use crate::ui::testing::*;
     use crate::ui::theme::Mode;
 

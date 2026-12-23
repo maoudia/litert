@@ -85,6 +85,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_size_limits_are_the_documented_ones() {
+        assert_eq!((MEDIA_LIMIT, TEXT_LIMIT), (20_971_520, 204_800));
+    }
+
+    #[test]
     fn unreadable_oversized_and_binary_files_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let file = |name: &str, bytes: &[u8]| {

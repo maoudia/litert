@@ -76,6 +76,20 @@ impl Recording {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn a_wav_with_only_its_header_is_a_failed_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.wav");
+        std::fs::write(&path, [0u8; 44]).unwrap();
+        let child = Command::new("true")
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        assert!(Recording { child, path }.stop().is_err());
+    }
+
     #[test]
     fn each_system_has_its_microphone_input() {
         assert_eq!(input("macos").unwrap()[1], "avfoundation");

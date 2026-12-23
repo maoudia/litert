@@ -436,19 +436,14 @@ fn heatmap(activity: &Activity, theme: &Theme) -> gpui::Div {
                     .flex_1()
                     .text_xs()
                     .text_color(theme.muted)
-                    .when(hour % 3 == 0, |this| this.child(format!("{hour:02}")))
+                    .children(hour_label(hour))
             }),
         ))
         .children(activity.days.iter().map(|day| {
             labelled(
                 day.label.clone(),
                 cells(&|hour| {
-                    let n = day.hours[hour];
-                    let color = if n == 0 {
-                        theme.hover
-                    } else {
-                        theme.ok.opacity(0.25 + 0.75 * n as f32 / peak as f32)
-                    };
+                    let color = heat_color(day.hours[hour], peak, theme);
                     div().flex_1().h(px(14.)).rounded_sm().bg(color)
                 }),
             )
@@ -508,12 +503,7 @@ impl ServerView {
 
     fn hero(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.running();
-        let (state, fg, bg) = match (&self.status, self.busy) {
-            (_, true) => ("Working…", theme.warn, theme.warn_bg),
-            (None, _) => ("Checking…", theme.muted, theme.hover),
-            _ if running => ("Running", theme.ok, theme.ok_bg),
-            _ => ("Stopped", theme.muted, theme.hover),
-        };
+        let (state, fg, bg) = hero_state(self.status.is_some(), self.busy, running, theme);
         let address = self.status.as_ref().map_or(String::new(), |s| {
             let verb = if running {
                 "Listening on"
@@ -591,8 +581,10 @@ impl ServerView {
                 )
             }),
         );
+        let exposed = host == "0.0.0.0";
         widgets::card(theme)
             .gap_2()
+            .children(widgets::mark(exposed, "lan-warning".into()))
             .child(row("Listen on", theme).child(listen))
             .child(row("Address", theme).child(div().w(px(220.)).child(self.host.clone())))
             .child(
@@ -619,12 +611,8 @@ impl ServerView {
             .child(
                 div()
                     .text_xs()
-                    .text_color(if host == "0.0.0.0" {
-                        theme.warn
-                    } else {
-                        theme.muted
-                    })
-                    .child(if host == "0.0.0.0" {
+                    .text_color(if exposed { theme.warn } else { theme.muted })
+                    .child(if exposed {
                         "The server has no password: anyone on your network can use it."
                     } else {
                         "Saving restarts a running server."
@@ -712,14 +700,9 @@ impl ServerView {
 
     fn system_card(&self, theme: &Theme) -> gpui::Div {
         let r = &self.system;
-        let ram = match (r.ram_used, r.ram_total) {
-            (Some(used), Some(total)) if total > 0 => {
-                let share = used as f64 / total as f64;
-                let color = if share > 0.9 {
-                    theme.warn
-                } else {
-                    theme.accent
-                };
+        let ram = match memory_share(r.ram_used, r.ram_total) {
+            Some((used, total, share)) => {
+                let color = meter_color(share, theme);
                 row("System memory", theme)
                     .child(meter(share, color, theme))
                     .child(value_text(
@@ -764,7 +747,7 @@ impl ServerView {
 
     fn status_page(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let since = if self.session_only { self.launched } else { 0 };
-        let shown: Vec<&Record> = self.records.iter().filter(|r| r.at >= since).collect();
+        let shown = records_since(&self.records, since);
         let summary = stats::summarize(shown.iter().copied());
         let speed = |v: Option<f64>| v.map_or("—".into(), |v| format!("{v:.1} tok/s"));
 
@@ -802,11 +785,7 @@ impl ServerView {
             cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.clear_stats(cx)),
         );
 
-        let mut models: Vec<&str> = shown.iter().map(|r| r.model.as_str()).collect();
-        models.sort_unstable();
-        models.dedup();
-        let per_model = models.into_iter().map(|model| {
-            let s = stats::summarize(shown.iter().copied().filter(|r| r.model == model));
+        let per_model = per_model(&shown).into_iter().map(|(model, s)| {
             widgets::card(theme)
                 .flex_row()
                 .items_center()
@@ -976,6 +955,72 @@ impl gpui::Render for ServerView {
     }
 }
 
+/// The hours named above the heatmap: every third one.
+fn hour_label(hour: usize) -> Option<String> {
+    hour.is_multiple_of(3).then(|| format!("{hour:02}"))
+}
+
+/// One heatmap cell: the busiest hour is opaque, a quiet one a quarter.
+fn heat_color(requests: u32, peak: u32, theme: &Theme) -> gpui::Hsla {
+    if requests == 0 {
+        theme.hover
+    } else {
+        theme
+            .ok
+            .opacity(0.25 + 0.75 * requests as f32 / peak as f32)
+    }
+}
+
+fn hero_state(
+    known: bool,
+    busy: bool,
+    running: bool,
+    theme: &Theme,
+) -> (&'static str, gpui::Hsla, gpui::Hsla) {
+    if busy {
+        ("Working…", theme.warn, theme.warn_bg)
+    } else if !known {
+        ("Checking…", theme.muted, theme.hover)
+    } else if running {
+        ("Running", theme.ok, theme.ok_bg)
+    } else {
+        ("Stopped", theme.muted, theme.hover)
+    }
+}
+
+/// Used and total bytes with the share in use, when both are known.
+fn memory_share(used: Option<u64>, total: Option<u64>) -> Option<(u64, u64, f64)> {
+    let (used, total) = (used?, total.filter(|total| *total > 0)?);
+    Some((used, total, used as f64 / total as f64))
+}
+
+/// Memory past nine tenths is a warning.
+fn meter_color(share: f64, theme: &Theme) -> gpui::Hsla {
+    if share > 0.9 {
+        theme.warn
+    } else {
+        theme.accent
+    }
+}
+
+fn records_since(records: &[Record], since: u64) -> Vec<&Record> {
+    records.iter().filter(|r| r.at >= since).collect()
+}
+
+/// A summary per model, by name.
+fn per_model<'a>(records: &[&'a Record]) -> Vec<(&'a str, stats::Summary)> {
+    let mut models: Vec<&str> = records.iter().map(|r| r.model.as_str()).collect();
+    models.sort_unstable();
+    models.dedup();
+    models
+        .into_iter()
+        .map(|model| {
+            let own = records.iter().copied().filter(|r| r.model == model);
+            (model, stats::summarize(own))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1073,9 +1118,98 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod ui_tests {
     use super::*;
+    #[gpui::test]
+    fn a_running_server_keeps_its_model_and_marks_the_range(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        click(cx, "start");
+        settle(cx, |cx| running(&view, cx));
+        idle(&view, cx);
+        cx.update(|_, cx| crate::ui::set_active_model(Some("alpha".into()), &sandbox.state(), cx));
+        view.update(cx, |v, cx| v.refresh(cx));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| crate::ui::active_model(cx)).is_some());
+
+        show(&view, Page::Status, cx);
+        click(cx, "All time");
+        assert!(shown(cx, "on:All time") && !shown(cx, "on:Session"));
+    }
+
+    #[test]
+    fn the_heatmap_names_every_third_hour() {
+        assert_eq!(hour_label(3).as_deref(), Some("03"));
+        assert_eq!(hour_label(4), None);
+    }
+
+    #[gpui::test]
+    fn colours_and_states_follow_the_numbers(cx: &mut gpui::TestAppContext) {
+        let theme = cx.update(|cx| Theme::new(cx));
+        assert_eq!(heat_color(0, 8, &theme), theme.hover);
+        assert_eq!(heat_color(8, 8, &theme), theme.ok.opacity(1.));
+        assert_eq!(heat_color(4, 8, &theme), theme.ok.opacity(0.625));
+        let state = |known, busy, running| hero_state(known, busy, running, &theme);
+        assert_eq!(state(true, true, true).0, "Working…");
+        assert_eq!(state(false, false, false).0, "Checking…");
+        assert_eq!(state(true, false, true), ("Running", theme.ok, theme.ok_bg));
+        assert_eq!(state(true, false, false).0, "Stopped");
+        assert_eq!(memory_share(Some(1), Some(4)), Some((1, 4, 0.25)));
+        assert_eq!(memory_share(Some(1), Some(0)), None);
+        assert_eq!(memory_share(None, Some(4)), None);
+        assert_eq!(meter_color(0.9, &theme), theme.accent);
+        assert_eq!(meter_color(0.91, &theme), theme.warn);
+    }
+
+    #[test]
+    fn statistics_are_cut_by_time_and_split_by_model() {
+        let record = |at, model: &str| Record {
+            at,
+            model: model.into(),
+            ..Record::default()
+        };
+        let records = [record(1, "b"), record(2, "a"), record(3, "b")];
+        assert_eq!(records_since(&records, 2).len(), 2);
+        let split = per_model(&records_since(&records, 0));
+        let counts: Vec<_> = split.iter().map(|(m, s)| (*m, s.requests)).collect();
+        assert_eq!(counts, [("a", 1), ("b", 2)]);
+    }
+
+    #[gpui::test]
+    fn the_chosen_options_are_the_marked_ones(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        cx.update(|_, cx| crate::ui::set_active_model(Some("alpha".into()), &sandbox.state(), cx));
+        view.update(cx, |v, cx| v.refresh(cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| crate::ui::active_model(cx)),
+            None,
+            "nothing runs"
+        );
+
+        show(&view, Page::Server, cx);
+        for (on, off) in [
+            ("on:This computer", "on:Local network"),
+            ("on:url-127.0.0.1", "on:url-localhost"),
+            ("on:Off", "on:On"),
+        ] {
+            assert!(shown(cx, on) && !shown(cx, off), "{on}");
+        }
+        assert!(!shown(cx, "lan-warning"));
+        view.update(cx, |v, cx| {
+            v.status.as_mut().unwrap().host = "0.0.0.0".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, "lan-warning"));
+
+        show(&view, Page::Status, cx);
+        assert!(shown(cx, "on:Session") && !shown(cx, "on:All time"));
+    }
+
     use crate::ui::testing::*;
     use std::time::Duration;
 
