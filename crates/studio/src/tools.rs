@@ -325,7 +325,7 @@ impl Context {
             .iter()
             .find(|s| s.name == name && self.enabled.skills.contains(&s.name))
             .ok_or_else(|| format!("no skill called {name}"))?;
-        std::fs::read_to_string(&skill.file).map_err(said)
+        skill.text().map_err(said)
     }
 }
 

@@ -14,11 +14,19 @@ const FOLDERS: [&str; 5] = [
     ".config/opencode/skills",
 ];
 
+/// The skills that come with the app, for working on a server. One of the
+/// user's or the project's with the same name takes its place.
+const BUILT_IN: [&str; 3] = [
+    include_str!("../skills/disk-full/SKILL.md"),
+    include_str!("../skills/service-down/SKILL.md"),
+    include_str!("../skills/read-logs/SKILL.md"),
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skill {
     pub name: String,
     pub description: String,
-    /// The `SKILL.md`.
+    /// The `SKILL.md`; empty for one that comes with the app.
     pub file: PathBuf,
     /// The folder it was found under, such as `.claude/skills`.
     pub from: &'static str,
@@ -57,6 +65,31 @@ fn front_matter(text: &str) -> (Option<String>, String) {
     (name, description)
 }
 
+impl Skill {
+    /// The whole `SKILL.md`.
+    pub fn text(&self) -> std::io::Result<String> {
+        let own = BUILT_IN
+            .iter()
+            .find(|text| front_matter(text).0.as_ref() == Some(&self.name));
+        match own.filter(|_| self.file.as_os_str().is_empty()) {
+            Some(text) => Ok((*text).to_string()),
+            None => std::fs::read_to_string(&self.file),
+        }
+    }
+}
+
+fn built_in() -> impl Iterator<Item = Skill> {
+    BUILT_IN.iter().filter_map(|text| {
+        let (name, description) = front_matter(text);
+        Some(Skill {
+            name: name?,
+            description,
+            file: PathBuf::new(),
+            from: "built in",
+        })
+    })
+}
+
 fn read(folder: &Path, from: &'static str) -> Option<Skill> {
     let file = folder.join("SKILL.md");
     let text = std::fs::read_to_string(&file).ok()?;
@@ -89,7 +122,8 @@ pub fn find(home: &Path) -> Vec<Skill> {
     found
 }
 
-/// The user's own skills, then the project's; the user's win a name clash.
+/// The user's own skills, then the project's, then the app's; the first of a
+/// name wins.
 pub fn find_in(home: &Path, folder: &Path) -> Vec<Skill> {
     let mut found = find(home);
     if folder != home {
@@ -98,8 +132,12 @@ pub fn find_in(home: &Path, folder: &Path) -> Vec<Skill> {
             .filter(|s| !found.iter().any(|f| f.name == s.name))
             .collect();
         found.extend(own);
-        found.sort_by(|a, b| a.name.cmp(&b.name));
     }
+    let rest: Vec<Skill> = built_in()
+        .filter(|s| !found.iter().any(|f| f.name == s.name))
+        .collect();
+    found.extend(rest);
+    found.sort_by(|a, b| a.name.cmp(&b.name));
     found
 }
 
@@ -194,8 +232,44 @@ mod tests {
                 .iter()
                 .map(|s| (s.name.as_str(), s.description.as_str()))
                 .collect::<Vec<_>>(),
-            [("one", "mine"), ("two", "theirs")]
+            [
+                ("disk-full", find_in(&home, &home)[0].description.as_str()),
+                ("one", "mine"),
+                ("read-logs", find_in(&home, &home)[2].description.as_str()),
+                (
+                    "service-down",
+                    find_in(&home, &home)[3].description.as_str()
+                ),
+                ("two", "theirs")
+            ]
         );
-        assert_eq!(find_in(&home, &home).len(), 1);
+        assert_eq!(find_in(&home, &home).len(), 1 + BUILT_IN.len());
+    }
+
+    #[test]
+    fn the_apps_skills_are_there_until_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let found = find_in(dir.path(), dir.path());
+        assert_eq!(found.len(), BUILT_IN.len());
+        for skill in &found {
+            let text = skill.text().unwrap();
+            assert!(text.contains(&format!("name: {}\n", skill.name)), "{text}");
+            // All of it reaches the model, and the catalog does not cut it.
+            assert!(skill.description.chars().count() <= 160, "{}", skill.name);
+            assert!(
+                skill.text().unwrap().contains("terminal_run"),
+                "{}",
+                skill.name
+            );
+        }
+        write(
+            dir.path(),
+            ".lmkit/skills/mine",
+            "---\nname: read-logs\ndescription: Mine.\n---\nmy way",
+        );
+        let found = find_in(dir.path(), dir.path());
+        let logs = found.iter().find(|s| s.name == "read-logs").unwrap();
+        assert_eq!((found.len(), logs.from), (BUILT_IN.len(), ".lmkit/skills"));
+        assert!(logs.text().unwrap().ends_with("my way"));
     }
 }

@@ -209,7 +209,9 @@ which still ask) and **Full auto**. **Full auto is dangerous**: nothing asks,
 commands on your server included, and a page or a command's output can trick the
 model into deleting or sending data. A red line above the message box says it is
 on. Both Auto levels go back to Ask when the app restarts. Turning Search on or
-enabling a skill lets those run at any level.
+enabling a skill lets those run at any level. Three skills for work on a Linux
+server come with the app, **disk-full**, **service-down** and **read-logs**: turn
+them on in the Skills menu. One of yours with the same name replaces it.
 Each request offers **Deny**, **Allow once** and **Always allow**. The last
 lasts until the app restarts or you pick a level again, and covers the same
 command for `run_command`, the same file for `write_file`, and the whole tool
