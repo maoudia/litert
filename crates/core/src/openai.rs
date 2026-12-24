@@ -27,6 +27,11 @@ struct ChatRequest<'a> {
     /// `"none"` turns thinking off, any level turns it on.
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'a str>,
+    /// Sampling settings, written beside the fields above.
+    #[serde(flatten)]
+    sampling: serde_json::Map<String, Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tools: Vec<Value>,
 }
 
 #[derive(Serialize)]
@@ -47,6 +52,48 @@ pub struct Usage {
 struct Message<'a> {
     role: &'a str,
     content: Content<'a>,
+    /// What an assistant message asked to run.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tool_calls: Vec<Value>,
+    /// Which call a `tool` message answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<&'a str>,
+}
+
+impl<'a> Message<'a> {
+    fn new(role: &'a str, content: Content<'a>) -> Self {
+        Self {
+            role,
+            content,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+}
+
+/// A tool the model asked for; `arguments` is JSON text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+impl ToolCall {
+    fn to_wire(&self) -> Value {
+        serde_json::json!({
+            "id": self.id,
+            "type": "function",
+            "function": {"name": self.name, "arguments": self.arguments},
+        })
+    }
+}
+
+/// How a streamed reply ended, beside its text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reply {
+    pub usage: Option<Usage>,
+    pub calls: Vec<ToolCall>,
 }
 
 /// Plain text, or the parts array multimodal messages need.
@@ -75,6 +122,8 @@ impl<'a> Content<'a> {
 pub enum Role {
     User,
     Assistant,
+    /// The result of a tool call.
+    Tool,
 }
 
 /// One prior conversation turn, as received from the studio command wire.
@@ -85,6 +134,10 @@ pub struct HistoryMsg {
     /// Images and audio, as OpenAI content parts.
     #[serde(default)]
     pub parts: Vec<Value>,
+    #[serde(default)]
+    pub tool_calls: Vec<ToolCall>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
 }
 
 /// What a turn carries beyond its text.
@@ -93,6 +146,10 @@ pub struct Extras {
     pub parts: Vec<Value>,
     /// `None` leaves the model's default.
     pub thinking: Option<bool>,
+    /// `temperature`, `top_p` and the like, sent as they are.
+    pub sampling: serde_json::Map<String, Value>,
+    /// Definitions of the tools the model may ask for.
+    pub tools: Vec<Value>,
 }
 
 #[derive(Serialize)]
@@ -104,21 +161,16 @@ struct EmbedRequest<'a> {
 fn build_messages<'a>(system: Option<&'a str>, prompt: &'a str) -> Vec<Message<'a>> {
     let mut messages = Vec::new();
     if let Some(system) = system {
-        messages.push(Message {
-            role: "system",
-            content: Content::Text(system),
-        });
+        messages.push(Message::new("system", Content::Text(system)));
     }
-    messages.push(Message {
-        role: "user",
-        content: Content::Text(prompt),
-    });
+    messages.push(Message::new("user", Content::Text(prompt)));
     messages
 }
 
 /// Like `build_messages`, but resends prior conversation turns between the
 /// optional system prompt and the new prompt:
-/// `[system?, history..., user prompt]`.
+/// `[system?, history..., user prompt]`. With nothing new to say (a tool has
+/// just answered) the history is all there is.
 fn build_messages_with_history<'a>(
     system: Option<&'a str>,
     history: &'a [HistoryMsg],
@@ -127,25 +179,23 @@ fn build_messages_with_history<'a>(
 ) -> Vec<Message<'a>> {
     let mut messages = Vec::new();
     if let Some(system) = system {
-        messages.push(Message {
-            role: "system",
-            content: Content::Text(system),
-        });
+        messages.push(Message::new("system", Content::Text(system)));
     }
     for msg in history {
         let role = match msg.role {
             Role::User => "user",
             Role::Assistant => "assistant",
+            Role::Tool => "tool",
         };
         messages.push(Message {
-            role,
-            content: Content::new(&msg.content, &msg.parts),
+            tool_calls: msg.tool_calls.iter().map(ToolCall::to_wire).collect(),
+            tool_call_id: msg.tool_call_id.as_deref(),
+            ..Message::new(role, Content::new(&msg.content, &msg.parts))
         });
     }
-    messages.push(Message {
-        role: "user",
-        content: Content::new(prompt, attached),
-    });
+    if !prompt.is_empty() || !attached.is_empty() {
+        messages.push(Message::new("user", Content::new(prompt, attached)));
+    }
     messages
 }
 
@@ -168,6 +218,26 @@ fn url(host: &str, port: u16, path: &str) -> String {
     }
 }
 
+/// The reply of a chat request, or why there is none: unreachable, or the
+/// server's own reason for refusing.
+fn accepted(
+    sent: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let mut response =
+        sent.map_err(|e| format!("{e} (is the server running? try: lmkit start)"))?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let body = response.body_mut().read_json::<Value>().ok();
+    let why = body
+        .as_ref()
+        .and_then(|b| b.pointer("/error/message"))
+        .and_then(Value::as_str)
+        .unwrap_or("the server gave no reason");
+    Err(format!("{why} (HTTP {})", status.as_u16()))
+}
+
 /// POST /v1/chat/completions and return the assistant reply.
 pub fn chat(
     host: &str,
@@ -178,19 +248,20 @@ pub fn chat(
     max_tokens: Option<u32>,
 ) -> Result<String, String> {
     let url = url(host, port, "/v1/chat/completions");
-    let body = ureq::post(&url)
-        .send_json(&ChatRequest {
-            model,
-            messages: build_messages(system, prompt),
-            max_tokens,
-            stream: None,
-            stream_options: None,
-            reasoning_effort: None,
-        })
-        .map_err(|e| format!("{e} (is the server running? try: lmkit start)"))?
-        .body_mut()
-        .read_json::<Value>()
-        .map_err(|e| format!("unreadable response: {e}"))?;
+    let request = ureq::post(&url).config().http_status_as_error(false);
+    let body = accepted(request.build().send_json(&ChatRequest {
+        model,
+        messages: build_messages(system, prompt),
+        max_tokens,
+        stream: None,
+        stream_options: None,
+        reasoning_effort: None,
+        sampling: Default::default(),
+        tools: Vec::new(),
+    }))?
+    .body_mut()
+    .read_json::<Value>()
+    .map_err(|e| format!("unreadable response: {e}"))?;
 
     body.pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -210,16 +281,17 @@ pub fn chat_stream(
     out: &mut dyn Write,
 ) -> Result<(), String> {
     let url = url(host, port, "/v1/chat/completions");
-    let response = ureq::post(&url)
-        .send_json(&ChatRequest {
-            model,
-            messages: build_messages(system, prompt),
-            max_tokens,
-            stream: Some(true),
-            stream_options: None,
-            reasoning_effort: None,
-        })
-        .map_err(|e| format!("{e} (is the server running? try: lmkit start)"))?;
+    let request = ureq::post(&url).config().http_status_as_error(false);
+    let response = accepted(request.build().send_json(&ChatRequest {
+        model,
+        messages: build_messages(system, prompt),
+        max_tokens,
+        stream: Some(true),
+        stream_options: None,
+        reasoning_effort: None,
+        sampling: Default::default(),
+        tools: Vec::new(),
+    }))?;
     let mut reader = BufReader::new(response.into_body().into_reader());
     sse_loop(&mut reader, out).map(|_| ())
 }
@@ -238,7 +310,7 @@ pub fn chat_stream_with_history(
     max_tokens: Option<u32>,
     extras: &Extras,
     out: &mut dyn Write,
-) -> Result<Option<Usage>, String> {
+) -> Result<Reply, String> {
     let url = url(host, port, "/v1/chat/completions");
     // Per-call agent applying STREAM_READ_TIMEOUT to each transport read.
     // Only this history-streaming path carries the timeout; the CLI's
@@ -246,21 +318,21 @@ pub fn chat_stream_with_history(
     let agent = ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .timeout_per_read(Some(STREAM_READ_TIMEOUT))
+            .http_status_as_error(false)
             .build(),
     );
-    let response = agent
-        .post(&url)
-        .send_json(&ChatRequest {
-            model,
-            messages: build_messages_with_history(system, history, prompt, &extras.parts),
-            max_tokens,
-            stream: Some(true),
-            stream_options: Some(StreamOptions {
-                include_usage: true,
-            }),
-            reasoning_effort: extras.thinking.map(|on| if on { "high" } else { "none" }),
-        })
-        .map_err(|e| format!("{e} (is the server running? try: lmkit start)"))?;
+    let response = accepted(agent.post(&url).send_json(&ChatRequest {
+        model,
+        messages: build_messages_with_history(system, history, prompt, &extras.parts),
+        max_tokens,
+        stream: Some(true),
+        stream_options: Some(StreamOptions {
+            include_usage: true,
+        }),
+        reasoning_effort: extras.thinking.map(|on| if on { "high" } else { "none" }),
+        sampling: extras.sampling.clone(),
+        tools: extras.tools.clone(),
+    }))?;
     let mut reader = BufReader::new(response.into_body().into_reader());
     sse_loop(&mut reader, out)
 }
@@ -300,10 +372,10 @@ fn usage(payload: &str) -> Option<Usage> {
 }
 
 /// Read an SSE stream, writing delta tokens to `out` until `[DONE]` or EOF.
-/// Returns the usage chunk when the server sent one.
-fn sse_loop(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<Option<Usage>, String> {
+/// Returns the usage chunk when the server sent one, and the tools asked for.
+fn sse_loop(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<Reply, String> {
     let mut line = String::new();
-    let mut counted = None;
+    let mut reply = Reply::default();
     loop {
         line.clear();
         let n = reader
@@ -318,7 +390,8 @@ fn sse_loop(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<Option<Usag
         if payload.trim() == "[DONE]" {
             break;
         }
-        counted = usage(payload).or(counted);
+        reply.usage = usage(payload).or(reply.usage);
+        add_calls(payload, &mut reply.calls);
         if let Some(text) = delta_content(payload) {
             out.write_all(text.as_bytes())
                 .map_err(|e| format!("failed to write output: {e}"))?;
@@ -326,7 +399,41 @@ fn sse_loop(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<Option<Usag
                 .map_err(|e| format!("failed to write output: {e}"))?;
         }
     }
-    Ok(counted)
+    Ok(reply)
+}
+
+/// Collect the tool calls of one delta; a later piece of a call with the same
+/// index extends its arguments.
+fn add_calls(payload: &str, calls: &mut Vec<ToolCall>) {
+    let Ok(value) = serde_json::from_str::<Value>(payload) else {
+        return;
+    };
+    let Some(deltas) = value
+        .pointer("/choices/0/delta/tool_calls")
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    for delta in deltas {
+        let text = |path: &str| {
+            delta
+                .pointer(path)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        };
+        let index = delta
+            .get("index")
+            .and_then(Value::as_u64)
+            .map_or(calls.len(), |i| i as usize);
+        match calls.get_mut(index) {
+            Some(call) => call.arguments.push_str(text("/function/arguments")),
+            None => calls.push(ToolCall {
+                id: text("/id").to_string(),
+                name: text("/function/name").to_string(),
+                arguments: text("/function/arguments").to_string(),
+            }),
+        }
+    }
 }
 
 /// Public for the fuzz target (`fuzz/fuzz_targets/sse_delta.rs`); behavior
@@ -432,6 +539,8 @@ mod tests {
             let extras = Extras {
                 parts: Vec::new(),
                 thinking,
+                sampling: Default::default(),
+                tools: Vec::new(),
             };
             let mut out = Collector::default();
             chat_stream_with_history(
@@ -482,6 +591,8 @@ mod tests {
             stream: None,
             stream_options: None,
             reasoning_effort: None,
+            sampling: Default::default(),
+            tools: Vec::new(),
         };
         let value = serde_json::to_value(&req).unwrap();
         assert_eq!(value["model"], "m.litertlm");
@@ -499,8 +610,12 @@ mod tests {
             stream: Some(true),
             stream_options: None,
             reasoning_effort: None,
+            sampling: serde_json::Map::from_iter([("top_k".to_string(), Value::from(4))]),
+            tools: Vec::new(),
         };
         let value = serde_json::to_value(&req).unwrap();
+        // Sampling settings sit beside the other fields.
+        assert_eq!(value["top_k"], 4);
         assert_eq!(value["stream"], true);
         assert_eq!(value["max_tokens"], 7);
     }
@@ -598,11 +713,15 @@ mod tests {
                 role: Role::User,
                 content: "q1".into(),
                 parts: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
             },
             HistoryMsg {
                 role: Role::Assistant,
                 content: "a1".into(),
                 parts: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
             },
         ];
         let messages = build_messages_with_history(Some("be brief"), &history, "q2", &[]);
@@ -732,7 +851,9 @@ mod tests {
         let counted = sse_loop(&mut stream.as_bytes(), &mut out).unwrap();
         assert_eq!(out, b"a");
         assert_eq!(
-            counted.map(|u| (u.prompt_tokens, u.completion_tokens)),
+            counted
+                .usage
+                .map(|u| (u.prompt_tokens, u.completion_tokens)),
             Some((12, 3))
         );
     }
@@ -745,11 +866,15 @@ mod tests {
                 role: Role::User,
                 content: "q1".into(),
                 parts: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
             },
             HistoryMsg {
                 role: Role::Assistant,
                 content: "a1".into(),
                 parts: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
             },
         ];
         let mut out = Collector::default();
@@ -796,6 +921,8 @@ mod tests {
                 },
                 content: turn.clone(),
                 parts: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
             })
             .collect();
         let mut out = Collector::default();
@@ -867,6 +994,32 @@ mod tests {
         chat_stream("127.0.0.1", port, "m", "prompt", None, None, &mut out).unwrap();
         assert_eq!(String::from_utf8(out.0).unwrap(), "stream");
         handle.join().unwrap();
+    }
+
+    /// One canned HTTP reply.
+    fn refusing(reply: &'static str) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            stream.write_all(reply.as_bytes()).unwrap();
+        });
+        port
+    }
+
+    #[test]
+    fn a_refused_chat_reports_the_servers_reason() {
+        let port = refusing(
+            "HTTP/1.1 500 X\r\nContent-Length: 33\r\n\r\n{\"error\":{\"message\":\"no decode\"}}",
+        );
+        let err = chat("127.0.0.1", port, "m", "hi", None, None).unwrap_err();
+        assert_eq!(err, "no decode (HTTP 500)");
+        let port = refusing("HTTP/1.1 404 X\r\nContent-Length: 0\r\n\r\n");
+        let mut out = Vec::new();
+        let err = chat_stream("127.0.0.1", port, "m", "hi", None, None, &mut out).unwrap_err();
+        assert_eq!(err, "the server gave no reason (HTTP 404)");
     }
 
     #[test]
@@ -972,5 +1125,53 @@ mod tests {
         // supervisor::passthrough, on every platform.
         let err = passthrough_capture("/definitely/not/a/real/binary", &[]).unwrap_err();
         assert!(err.contains("cannot run"));
+    }
+
+    #[test]
+    fn tool_calls_are_collected_and_answered() {
+        let stream = [
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"sh","arguments":"{\"a\":"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"1}"}}]}}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"id":"c2","function":{"name":"ls","arguments":"{}"}}]}}]}"#,
+            "data: not json",
+            "data: [DONE]",
+        ]
+        .join("\n");
+        let mut out = Collector::default();
+        let reply = sse_loop(&mut stream.as_bytes(), &mut out).unwrap();
+        let call = |id: &str, name: &str, arguments: &str| ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: arguments.into(),
+        };
+        assert_eq!(
+            reply.calls,
+            [call("c1", "sh", r#"{"a":1}"#), call("c2", "ls", "{}")]
+        );
+
+        // The exchange goes back with the calls and their results, and no
+        // new question.
+        let said = |role, content: &str| HistoryMsg {
+            role,
+            content: content.into(),
+            parts: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        };
+        let mut asked = said(Role::Assistant, "");
+        asked.tool_calls = vec![reply.calls[0].clone()];
+        let mut answer = said(Role::Tool, "done");
+        answer.tool_call_id = Some("c1".into());
+        let history = [said(Role::User, "go"), asked, answer];
+        let sent =
+            serde_json::to_value(build_messages_with_history(None, &history, "", &[])).unwrap();
+        assert_eq!(sent.as_array().unwrap().len(), 3);
+        assert_eq!(sent[1]["tool_calls"][0]["function"]["name"], "sh");
+        assert_eq!(sent[1]["tool_calls"][0]["type"], "function");
+        assert_eq!(
+            (&sent[2]["role"], &sent[2]["tool_call_id"]),
+            (&"tool".into(), &"c1".into())
+        );
+        assert!(sent[0].get("tool_calls").is_none());
     }
 }

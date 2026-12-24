@@ -189,6 +189,7 @@ fn settings_round_trip() {
         backend: Some("gpu".into()),
         max_tokens: Some(128),
         binary: Some("litert-lm".into()),
+        models_dir: Some("/models".into()),
     };
     config::save(&file, &cfg).unwrap();
     // Every key lands in the file ...

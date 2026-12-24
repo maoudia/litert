@@ -58,6 +58,137 @@ fn bullet(line: &str) -> Option<(String, &str)> {
         .then(|| (format!("{number}."), rest))
 }
 
+/// A Hugging Face model card reduced to what [`parse`] renders: no front
+/// matter, HTML or images, links as their text, table rows as labelled bullets.
+pub fn card(source: &str) -> String {
+    let body = source
+        .strip_prefix("---")
+        .and_then(|rest| rest.split_once("\n---"))
+        .map_or(source, |(_, body)| body);
+    let (mut out, mut fenced) = (String::new(), false);
+    // The column names of the table being read.
+    let mut table: Option<Vec<String>> = None;
+    for line in body.lines() {
+        let fence = line.trim_start().starts_with("```");
+        if !fenced && !fence && line.trim_start().starts_with('|') {
+            let cells = cells(line);
+            match &table {
+                None => table = Some(cells),
+                Some(names) if !is_rule(&cells) => out.push_str(&bullet_row(names, &cells)),
+                Some(_) => {}
+            }
+            continue;
+        }
+        table = None;
+        fenced ^= fence;
+        if fence || fenced {
+            out.push_str(line);
+        } else {
+            let text = plain(line);
+            // A line that was only markup would leave a gap.
+            if text.trim().is_empty() && !line.trim().is_empty() {
+                continue;
+            }
+            out.push_str(&text);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn cells(row: &str) -> Vec<String> {
+    let inner = row.trim().trim_start_matches('|').trim_end_matches('|');
+    inner
+        .split('|')
+        .map(|cell| plain(cell).replace("&nbsp;", " ").trim().to_string())
+        .collect()
+}
+
+/// The `|:---|---:|` line under the column names.
+fn is_rule(cells: &[String]) -> bool {
+    cells
+        .iter()
+        .all(|c| c.chars().all(|c| matches!(c, '-' | ':')))
+}
+
+/// `- **first** · name: value · …`, readable at any width.
+fn bullet_row(names: &[String], cells: &[String]) -> String {
+    let mut parts = Vec::new();
+    for (i, cell) in cells.iter().enumerate().filter(|(_, c)| !c.is_empty()) {
+        let name = names.get(i).map_or("", String::as_str);
+        parts.push(match i {
+            0 => format!("**{cell}**"),
+            _ if name.is_empty() => cell.clone(),
+            _ => format!("{name}: {cell}"),
+        });
+    }
+    format!("- {}\n", parts.join(" · "))
+}
+
+/// One line without HTML tags and images, with links replaced by their text.
+fn plain(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find(['<', '[', '!']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let image = rest.starts_with("![");
+        if let Some((text, after)) = link(rest.strip_prefix('!').unwrap_or(rest)) {
+            if !image {
+                out.push_str(&plain(text));
+            }
+            rest = after;
+        } else if let Some(after) = after_tag(rest) {
+            rest = after;
+        } else {
+            out.push_str(&rest[..1]);
+            rest = &rest[1..];
+        }
+    }
+    out + rest
+}
+
+#[cfg(test)]
+mod link_parts {
+    use super::link;
+
+    #[test]
+    fn a_link_needs_its_text_and_an_address_in_brackets_and_parens() {
+        assert!(link("[a] b").is_none());
+        assert!(link("[a](b").is_none());
+        assert!(link("a").is_none());
+        assert_eq!(link("[a](b) c").map(|(text, _)| text), Some("a"));
+    }
+}
+
+/// `[text](url)` at the start: the text and what follows.
+fn link(source: &str) -> Option<(&str, &str)> {
+    let inner = source.strip_prefix('[')?;
+    let mut depth = 0;
+    let close = inner.find(|c| {
+        match c {
+            '[' => depth += 1,
+            ']' if depth == 0 => return true,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        false
+    })?;
+    let url = inner[close + 1..].strip_prefix('(')?;
+    let end = url.find(')')?;
+    Some((&inner[..close], &url[end + 1..]))
+}
+
+/// What follows the HTML tag or comment at the start; `a < b` is not one.
+fn after_tag(source: &str) -> Option<&str> {
+    let inner = source.strip_prefix('<')?;
+    inner
+        .starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!')
+        .then(|| inner.split_once('>'))
+        .flatten()
+        .map(|(_, after)| after)
+}
+
 pub fn parse(source: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let mut paragraph: Vec<&str> = Vec::new();
@@ -119,6 +250,28 @@ mod tests {
                 language: "rs".into(),
                 code: "let a = **1**;\n".into()
             }
+        );
+    }
+
+    #[test]
+    fn a_model_card_loses_what_cannot_be_drawn() {
+        let source = "---\nlicense: x\n---\n# T\n<p align=\"center\">\n![logo](a.png)\n\
+            See [the [docs]](u) and <b>bold</b>, a < b > c, [1] !\n\
+            ```\n<kept>\n| kept |\n```\n<i>end</i>";
+        assert_eq!(
+            card(source),
+            "\n# T\nSee the [docs] and bold, a < b > c, [1] !\n```\n<kept>\n| kept |\n```\nend\n"
+        );
+        assert_eq!(card("--- not closed"), "--- not closed\n");
+    }
+
+    #[test]
+    fn a_card_table_becomes_one_labelled_line_per_row() {
+        let source = "| Device &nbsp; | [Back](u)end | |\n| :--- | ---: | - |\n\
+            | Mac | GPU | 9 | more |\n| PC | | x |\ntext\n| A |\n|---|\n| b |";
+        assert_eq!(
+            card(source),
+            "- **Mac** · Backend: GPU · 9 · more\n- **PC** · x\ntext\n- **b**\n"
         );
     }
 

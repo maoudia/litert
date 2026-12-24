@@ -9,7 +9,7 @@ use crate::engine::{self, Backend, ModelRow};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{self, Kind};
-use crate::{ImportRequest, ModelCmds, ServerCmds};
+use crate::{ImportRequest, ModelCmds, ServerCmds, sources};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Op {
@@ -35,6 +35,8 @@ type Command = Box<dyn FnOnce(ModelCmds) -> Result<String, String> + Send>;
 
 pub struct ModelsView {
     cmds: Result<ModelCmds, String>,
+    /// What each model can do, by id.
+    pub info: std::collections::HashMap<String, engine::Info>,
     pub output: String,
     pub error: Option<String>,
     pub busy_list: bool,
@@ -47,6 +49,9 @@ pub struct ModelsView {
     pub choice: HashMap<String, Backend>,
     /// Model being loaded or ejected.
     pub loading: Option<String>,
+    /// Seconds the current load has taken, and the server's latest log line.
+    pub elapsed: u64,
+    pub log_line: String,
     expanded: Option<String>,
     import_source: Entity<TextInput>,
     import_id: Entity<TextInput>,
@@ -59,8 +64,12 @@ pub struct ModelsView {
 
 impl ModelsView {
     pub fn from_cmds(cmds: Result<ModelCmds, String>, cx: &mut Context<Self>) -> Self {
+        if let Ok(cmds) = &cmds {
+            cx.set_global(crate::ui::Sources(sources::load(&cmds.state_dir)));
+        }
         Self {
             cmds,
+            info: Default::default(),
             output: String::new(),
             error: None,
             busy_list: false,
@@ -71,6 +80,8 @@ impl ModelsView {
             rows: Vec::new(),
             choice: HashMap::new(),
             loading: None,
+            elapsed: 0,
+            log_line: String::new(),
             expanded: None,
             import_source: cx.new(|cx| TextInput::new("/path/to/model.litertlm", cx)),
             import_id: cx.new(|cx| TextInput::new("", cx)),
@@ -93,6 +104,7 @@ impl ModelsView {
             }
         };
         op.busy(self, true);
+        let dir = cmds.state_dir.clone();
         let task = cx.background_spawn(async move { f(cmds) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -100,8 +112,11 @@ impl ModelsView {
                 op.busy(view, false);
                 match result {
                     Ok(text) => {
+                        cx.set_global(crate::ui::Sources(sources::load(&dir)));
                         if op == Op::List {
                             view.rows = engine::parse_list(&text);
+                            view.read_builds();
+                            view.read_info(cx);
                         }
                         view.output = text;
                         view.error = None;
@@ -121,6 +136,52 @@ impl ModelsView {
             .ok();
         })
         .detach();
+    }
+
+    /// Note what each installed build can run on.
+    fn read_builds(&mut self) {
+        let Ok(cmds) = &self.cmds else { return };
+        let models = cmds.home.join(".litert-lm").join("models");
+        for row in &mut self.rows {
+            row.runs = engine::runs_of(&models.join(&row.id).join("model.litertlm"));
+        }
+    }
+
+    /// Ask once what each model not seen before can do.
+    fn read_info(&mut self, cx: &mut Context<Self>) {
+        let Ok(cmds) = self.cmds.clone() else { return };
+        let new: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|row| !self.info.contains_key(&row.id))
+            .map(|row| row.id.clone())
+            .collect();
+        if new.is_empty() {
+            return;
+        }
+        let task = cx.background_spawn(async move {
+            new.into_iter()
+                .map(|id| {
+                    let info = engine::parse_info(&cmds.describe(&id).unwrap_or_default());
+                    (id, info)
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            let _ = this.update(cx, |view, cx| {
+                view.info.extend(found);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn runs(&self, id: &str) -> &'static [Backend] {
+        self.rows
+            .iter()
+            .find(|row| row.id == id)
+            .map_or(&Backend::AUTO, |row| row.runs)
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -146,7 +207,18 @@ impl ModelsView {
             hf_repo: opt(self.import_hf_repo.read(cx).content().to_string()),
             hf_token: opt(self.import_hf_token.read(cx).content().to_string()),
         };
-        self.run(cx, Op::Import, Box::new(move |cmds| cmds.import(&req)));
+        // The CLI names a model after its file when no id is given.
+        let file = req.source.rsplit(['/', '\\']).next().unwrap_or_default();
+        let id = req.id.clone().unwrap_or_else(|| file.to_string());
+        self.run(
+            cx,
+            Op::Import,
+            Box::new(move |cmds| {
+                let done = cmds.import(&req)?;
+                sources::set(&cmds.state_dir, &id, req.hf_repo.as_deref());
+                Ok(done)
+            }),
+        );
     }
 
     /// Rename one registry id.
@@ -162,7 +234,11 @@ impl ModelsView {
         self.run(
             cx,
             Op::Rename,
-            Box::new(move |cmds| cmds.rename(&old, &new_id)),
+            Box::new(move |cmds| {
+                let done = cmds.rename(&old, &new_id)?;
+                sources::rename(&cmds.state_dir, &old, &new_id);
+                Ok(done)
+            }),
         );
     }
 
@@ -178,7 +254,15 @@ impl ModelsView {
         }
         self.delete_armed = false;
         let id = self.delete_id.read(cx).content().trim().to_string();
-        self.run(cx, Op::Delete, Box::new(move |cmds| cmds.delete(&id)));
+        self.run(
+            cx,
+            Op::Delete,
+            Box::new(move |cmds| {
+                let done = cmds.delete(&id)?;
+                sources::set(&cmds.state_dir, &id, None);
+                Ok(done)
+            }),
+        );
     }
 
     fn server(&self) -> Result<ServerCmds, String> {
@@ -193,16 +277,16 @@ impl ModelsView {
 
     /// Start the server if needed, then make it load `id`.
     pub fn load_model(&mut self, id: String, cx: &mut Context<Self>) {
-        let choice = self.choice.get(&id).copied();
+        let runs = self.runs(&id);
+        let choice = self.choice.get(&id).copied().filter(|b| runs.contains(b));
         self.engine_task(id.clone(), cx, move |server| {
             let status = server.status()?;
             if !status.running {
                 server.start(Some(lmkit_core::supervisor::READY_TIMEOUT))?;
             }
-            engine::load(&id, choice, |spec| {
+            engine::load(&id, choice, runs, |spec| {
                 lmkit_core::openai::chat(&status.host, status.port, spec, "Hi", None, Some(1))
                     .map(|_| ())
-                    .map_err(|_| "The server rejected it".to_string())
             })
             .map(Some)
         });
@@ -237,6 +321,7 @@ impl ModelsView {
         let state_dir = server.state_dir.clone();
         self.loading = Some(id);
         self.error = None;
+        self.watch_load(lmkit_core::supervisor::log_file(&state_dir), cx);
         cx.notify();
         let task = cx.background_spawn(async move { f(server) });
         cx.spawn(async move |this, cx| {
@@ -250,6 +335,40 @@ impl ModelsView {
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Follow what the server logs until the load ends.
+    fn watch_load(&mut self, log: std::path::PathBuf, cx: &mut Context<Self>) {
+        use std::io::{Read, Seek};
+        self.elapsed = 0;
+        self.log_line.clear();
+        // Only lines written by this load count.
+        let from = std::fs::metadata(&log).map_or(0, |m| m.len());
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(1))
+                    .await;
+                let mut new = Vec::new();
+                // No log yet is nothing to show.
+                let _ = std::fs::File::open(&log).and_then(|mut file| {
+                    file.seek(std::io::SeekFrom::Start(from))?;
+                    file.read_to_end(&mut new)
+                });
+                let still = this.update(cx, |view, cx| {
+                    view.elapsed += 1;
+                    if let Some(line) = engine::progress_line(&String::from_utf8_lossy(&new)) {
+                        view.log_line = line.to_string();
+                    }
+                    cx.notify();
+                    view.loading.is_some()
+                });
+                if !still.unwrap_or(false) {
+                    break;
+                }
+            }
         })
         .detach();
     }
@@ -290,24 +409,14 @@ impl ModelsView {
     fn active_card(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let card = widgets::card(theme);
         if let Some(id) = &self.loading {
-            return card.child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .child(widgets::icon("bolt", 20., theme.accent))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(format!("Working on {id}… this can take a minute."))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.warn)
-                                    .child(engine::SLOW_FIRST_RUN),
-                            ),
-                    ),
-            );
+            return card
+                .child(widgets::loading(id, self.elapsed, &self.log_line, theme))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.warn)
+                        .child(engine::SLOW_FIRST_RUN),
+                );
         }
         let Some(spec) = crate::ui::active_model(cx) else {
             return card.child(
@@ -364,12 +473,7 @@ impl ModelsView {
             crate::ui::active_model(cx).as_deref(),
             &id,
         );
-        let options = [
-            (None, "spark", "Auto"),
-            (Some(Backend::Gpu), "gpu", "GPU"),
-            (Some(Backend::Npu), "npu", "NPU"),
-            (Some(Backend::Cpu), "cpu", "CPU"),
-        ];
+        let options = engine::choices(row.runs).into_iter();
         let backends = widgets::segmented(theme).children(options.map(|(b, icon, label)| {
             let id = id.clone();
             widgets::segment(
@@ -405,14 +509,13 @@ impl ModelsView {
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
-                                    .child(id.clone()),
+                                    .child(crate::ui::model_name(&id, cx)),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted)
-                                    .child(format!("{} · {}", row.size, row.modified)),
-                            ),
+                            .child(div().text_xs().text_color(theme.muted).child(format!(
+                                "{} · {}",
+                                engine::details(&row.size, row.runs, self.info.get(&id)),
+                                row.modified
+                            ))),
                     )
                     .child(backends)
                     .child(widgets::button(
@@ -600,6 +703,37 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[gpui::test]
+    fn a_load_counts_seconds_and_follows_the_new_log_lines(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("server.log");
+        std::fs::write(&log, "from before\n").unwrap();
+        let view = cx.new(|cx| ModelsView::from_cmds(Err("unused".into()), cx));
+        view.update(cx, |v, cx| {
+            v.loading = Some("m".into());
+            v.watch_load(log.clone(), cx);
+        });
+        let tick = |cx: &mut gpui::TestAppContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            cx.run_until_parked();
+        };
+        cx.run_until_parked();
+        tick(cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!((v.elapsed, v.log_line.as_str()), (1, ""))
+        });
+        std::fs::write(&log, "from before\nInitializing engine\n").unwrap();
+        tick(cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!((v.elapsed, v.log_line.as_str()), (2, "Initializing engine"))
+        });
+        view.update(cx, |v, _| v.loading = None);
+        tick(cx);
+        tick(cx);
+        view.read_with(cx, |v, _| assert_eq!(v.elapsed, 3));
+    }
+
+    #[gpui::test]
     async fn models_delete_calls_registry(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("argv.txt");
@@ -687,6 +821,19 @@ mod ui_tests {
                 v.loading.is_none()
                     && !(v.busy_list || v.busy_import || v.busy_rename || v.busy_delete)
             })
+        });
+    }
+
+    #[gpui::test]
+    fn each_model_is_offered_what_its_file_can_run(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let model = sandbox.env.home.join(".litert-lm/models/alpha");
+        std::fs::create_dir_all(&model).unwrap();
+        std::fs::write(model.join("model.litertlm"), "LITERTLM..tf_lite_aux").unwrap();
+        let (view, cx) = open(&sandbox, cx);
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.runs("alpha"), [Backend::Npu]);
+            assert_eq!(v.runs("beta"), Backend::AUTO);
         });
     }
 
@@ -833,7 +980,8 @@ mod ui_tests {
             cx.notify();
         });
         cx.run_until_parked();
-        assert_eq!(sandbox.argv(), "list\n");
+        // Only the first load's listing, and one description of each model.
+        assert_eq!(sandbox.argv(), "list\ndescribe alpha\ndescribe beta\n");
         assert!(view.read_with(cx, |v, _| !v.delete_armed));
     }
 
@@ -856,5 +1004,21 @@ mod ui_tests {
             view.read_with(cx, |v, _| v.error.clone()),
             Some("no state dir".into())
         );
+    }
+
+    #[gpui::test]
+    fn an_import_without_an_id_is_named_after_its_file(cx: &mut gpui::TestAppContext) {
+        let sandbox = crate::ui::testing::Sandbox::new();
+        let cmds = sandbox.env.model_cmds();
+        let (view, cx) = cx.add_window_view(|_, cx| ModelsView::from_cmds(cmds, cx));
+        view.update(cx, |v, cx| {
+            v.import_source
+                .update(cx, |i, cx| i.set_content("/tmp/m.litertlm", cx));
+            v.import_hf_repo
+                .update(cx, |i, cx| i.set_content("o/r", cx));
+            v.import_model(cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(crate::ui::model_name("m.litertlm", cx), "o/m.litertlm"));
     }
 }

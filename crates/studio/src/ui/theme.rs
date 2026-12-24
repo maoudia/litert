@@ -90,6 +90,9 @@ pub struct Theme {
     pub field: Hsla,
     pub field_border: Hsla,
     pub user_bubble: Hsla,
+    /// The groove of a segmented control, and its raised cell.
+    pub track: Hsla,
+    pub selected: Hsla,
 }
 
 impl Theme {
@@ -100,26 +103,29 @@ impl Theme {
     fn palette(dark: bool) -> Self {
         let c = |light: u32, night: u32| -> Hsla { rgb(if dark { night } else { light }).into() };
         let a = |light: u32, night: u32| -> Hsla { rgba(if dark { night } else { light }).into() };
+        // Apple's system colours (Human Interface Guidelines).
         Self {
-            bg: c(0xffffff, 0x16171b),
-            sidebar: c(0xf2f3f7, 0x1d1f25),
-            fg: c(0x16181d, 0xeceef2),
-            muted: c(0x6b7080, 0x969bab),
-            accent: c(0x2f6feb, 0x4c86f5),
+            bg: c(0xf5f5f7, 0x1e1e1e),
+            sidebar: c(0xebebed, 0x28282a),
+            fg: c(0x1d1d1f, 0xf5f5f7),
+            muted: c(0x6e6e73, 0x98989d),
+            accent: c(0x007aff, 0x0a84ff),
             on_accent: c(0xffffff, 0xffffff),
-            accent_soft: a(0x2f6feb1a, 0x4c86f533),
-            card: c(0xf7f8fa, 0x202229),
-            hover: a(0x00000010, 0xffffff14),
-            border: c(0xe3e5eb, 0x30333d),
-            danger: c(0xd1293d, 0xff6b7a),
-            danger_bg: c(0xfdecee, 0x3a1f25),
-            ok: c(0x1b8a4b, 0x52d68a),
-            ok_bg: c(0xe2f6ea, 0x173527),
-            warn: c(0x9a6400, 0xf2b84b),
-            warn_bg: c(0xfdf1d8, 0x3a2e14),
-            field: c(0xffffff, 0x121317),
-            field_border: c(0xd3d6de, 0x454a59),
-            user_bubble: c(0x2f6feb, 0x3b73e0),
+            accent_soft: a(0x007aff1a, 0x0a84ff33),
+            card: c(0xffffff, 0x2a2a2c),
+            hover: a(0x0000000a, 0xffffff12),
+            border: a(0x00000014, 0xffffff1a),
+            danger: c(0xd70015, 0xff453a),
+            danger_bg: a(0xff3b3018, 0xff453a2e),
+            ok: c(0x248a3d, 0x30d158),
+            ok_bg: a(0x34c75922, 0x30d1582e),
+            warn: c(0xb25000, 0xff9f0a),
+            warn_bg: a(0xff950022, 0xff9f0a2e),
+            field: c(0xffffff, 0x161618),
+            field_border: a(0x00000024, 0xffffff29),
+            user_bubble: c(0x007aff, 0x0a84ff),
+            track: a(0x0000000f, 0xffffff14),
+            selected: c(0xffffff, 0x636366),
         }
     }
 }

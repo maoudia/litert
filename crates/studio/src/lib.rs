@@ -17,11 +17,23 @@ pub mod chat_state;
 pub mod export;
 pub mod logfilter;
 pub mod markdown;
+pub mod mcp;
+pub mod modelconfig;
 pub mod models;
 pub mod presets;
+pub mod preview;
+pub mod projects;
+pub mod remote;
+pub mod skills;
+pub mod sources;
+pub mod speak;
 pub mod stats;
+pub mod storage;
 pub mod store;
+pub mod term;
+pub mod tools;
 pub mod ui;
+pub mod web;
 pub use models::{ImportRequest, ModelCmds};
 
 use std::path::PathBuf;
@@ -118,6 +130,21 @@ impl ServerCmds {
     /// Terminate the server; true if a process was actually stopped.
     pub fn stop(&self) -> Result<bool, String> {
         supervisor::stop(&self.state_dir)
+    }
+
+    /// Empty the server log. A running server appends, so it carries on.
+    pub fn logs_clear(&self) -> Result<(), String> {
+        let file = supervisor::log_file(&self.state_dir);
+        match std::fs::File::options()
+            .write(true)
+            .truncate(true)
+            .open(&file)
+        {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(format!("cannot delete {}: {e}", file.display()))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The last `lines` lines of the server log, oldest first; empty when

@@ -42,6 +42,19 @@ fn state_dir_from(
     Ok(Path::new(&base).join(".lmkit"))
 }
 
+/// Close the app's own folder to other people: it holds chats, and the tokens
+/// of MCP servers. A folder the user chose keeps the rights they gave it.
+pub fn keep_private(state_dir: &Path) {
+    #[cfg(unix)]
+    if state_dir.ends_with(".lmkit") {
+        use std::os::unix::fs::PermissionsExt;
+        // One that does not exist yet is closed when it is made.
+        let _ = fs::set_permissions(state_dir, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = state_dir;
+}
+
 fn pick(home: Option<OsString>, profile: Option<OsString>) -> Option<OsString> {
     home.or(profile)
 }
@@ -80,6 +93,7 @@ pub fn start(
     let bin = resolve_binary(binary, bin_env);
     fs::create_dir_all(state_dir)
         .map_err(|e| format!("cannot create {}: {e}", state_dir.display()))?;
+    keep_private(state_dir);
     let log_path = log_file(state_dir);
 
     let port_s = port.to_string();
@@ -341,6 +355,21 @@ mod tests {
             run(&[false, false]),
             (Err("pid 7 survived SIGKILL".into()), true)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_apps_own_folder_is_closed_to_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        for (name, rights) in [(".lmkit", 0o700), ("chosen", 0o755)] {
+            let dir = home.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            keep_private(&dir);
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, rights, "{name}");
+        }
     }
 
     #[test]

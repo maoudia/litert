@@ -4,12 +4,25 @@
 use crate::attach::Attachment;
 use crate::chat::ChatEvent;
 use crate::stats::Record;
+use lmkit_core::openai::ToolCall;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     User,
     Assistant,
+}
+
+/// A tool the model asked for, and what came of it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Call {
+    #[serde(flatten)]
+    pub call: ToolCall,
+    /// `None` until it ran or was refused.
+    pub result: Option<String>,
+    /// Running right now.
+    #[serde(skip)]
+    pub running: bool,
 }
 
 /// One message in a conversation.
@@ -22,6 +35,12 @@ pub struct ChatMsg {
     /// What the server counted for this reply.
     #[serde(default)]
     pub usage: Option<Record>,
+    /// The preset a reply was written under.
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Tools this reply asked for.
+    #[serde(default)]
+    pub calls: Vec<Call>,
 }
 
 /// The conversation plus the turn filter and busy/error flags.
@@ -31,6 +50,8 @@ pub struct ChatState {
     pub turn: Option<u32>,
     pub busy: bool,
     pub error: Option<String>,
+    /// The preset of the running turn.
+    pub preset: Option<String>,
 }
 
 impl ChatState {
@@ -47,29 +68,87 @@ impl ChatState {
             content: prompt,
             attachments,
             usage: None,
+            preset: None,
+            calls: Vec::new(),
         });
         self.turn = Some(turn);
         self.busy = true;
         self.error = None;
     }
 
-    /// History for the next send: every message with content, snake case on
-    /// the wire.
-    pub fn history(&self) -> Vec<lmkit_core::openai::HistoryMsg> {
+    /// Listen for a turn that carries on from the tool results.
+    pub fn resume(&mut self, turn: u32) {
+        self.turn = Some(turn);
+        self.busy = true;
+        self.error = None;
+    }
+
+    /// The calls of the newest reply that nothing has answered yet.
+    pub fn unanswered(&self) -> bool {
         self.msgs
-            .iter()
-            .filter(|m| !m.content.is_empty())
-            .map(|m| lmkit_core::openai::HistoryMsg {
+            .last()
+            .is_some_and(|m| m.calls.iter().any(|c| c.result.is_none()))
+    }
+
+    /// History for the next send: every message with content or calls, each
+    /// call followed by its result.
+    pub fn history(&self) -> Vec<lmkit_core::openai::HistoryMsg> {
+        use lmkit_core::openai::{HistoryMsg, Role as Wire};
+        let mut history = Vec::new();
+        for m in &self.msgs {
+            if m.content.is_empty() && m.calls.is_empty() {
+                continue;
+            }
+            history.push(HistoryMsg {
                 role: match m.role {
-                    Role::User => lmkit_core::openai::Role::User,
-                    Role::Assistant => lmkit_core::openai::Role::Assistant,
+                    Role::User => Wire::User,
+                    Role::Assistant => Wire::Assistant,
                 },
                 content: m.content.clone(),
                 // A file moved since it was sent is left out of the history.
                 parts: m.attachments.iter().filter_map(|a| a.part().ok()).collect(),
-            })
-            .collect()
+                tool_calls: m.calls.iter().map(|c| c.call.clone()).collect(),
+                tool_call_id: None,
+            });
+            history.extend(m.calls.iter().map(|c| HistoryMsg {
+                role: Wire::Tool,
+                // The server wants an answer to every call.
+                content: c.result.clone().unwrap_or_else(|| "Not run.".into()),
+                parts: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: Some(c.call.id.clone()),
+            }));
+        }
+        history
     }
+}
+
+impl ChatMsg {
+    pub fn new(role: Role, content: impl Into<String>) -> Self {
+        Self {
+            role,
+            content: content.into(),
+            attachments: Vec::new(),
+            usage: None,
+            preset: None,
+            calls: Vec::new(),
+        }
+    }
+}
+
+/// The reply being written: the newest message while it is still open (none
+/// of its calls answered, and `more` holds), else a new one.
+fn open_reply(state: &mut ChatState, more: fn(&ChatMsg) -> bool) -> &mut ChatMsg {
+    let open = state.msgs.last().is_some_and(|m| {
+        m.role == Role::Assistant && m.calls.iter().all(|c| c.result.is_none()) && more(m)
+    });
+    if !open {
+        let mut msg = ChatMsg::new(Role::Assistant, "");
+        msg.preset = state.preset.clone();
+        state.msgs.push(msg);
+    }
+    let last = state.msgs.len() - 1;
+    &mut state.msgs[last]
 }
 
 /// Fold one streamed event into `state`. Events stamped with another turn
@@ -81,6 +160,7 @@ pub fn reduce(mut state: ChatState, event: &ChatEvent) -> ChatState {
     let event_turn = match event {
         ChatEvent::Token { turn, .. }
         | ChatEvent::Usage { turn, .. }
+        | ChatEvent::Calls { turn, .. }
         | ChatEvent::Done { turn }
         | ChatEvent::Error { turn, .. } => *turn,
     };
@@ -89,29 +169,25 @@ pub fn reduce(mut state: ChatState, event: &ChatEvent) -> ChatState {
     }
     match event {
         ChatEvent::Token { text, .. } => {
-            match state.msgs.last_mut() {
-                Some(last) if last.role == Role::Assistant => last.content.push_str(text),
-                _ => state.msgs.push(ChatMsg {
-                    role: Role::Assistant,
-                    content: text.clone(),
-                    attachments: Vec::new(),
-                    usage: None,
-                }),
-            }
+            open_reply(&mut state, |m| m.calls.is_empty() && m.usage.is_none())
+                .content
+                .push_str(text);
             state.busy = true;
             state.error = None;
         }
+        // A reply that was all thinking or all calls still needs a bubble.
         ChatEvent::Usage { record, .. } => {
-            // A reply that was all thinking still needs a bubble for its counts.
-            match state.msgs.last_mut() {
-                Some(last) if last.role == Role::Assistant => last.usage = Some(record.clone()),
-                _ => state.msgs.push(ChatMsg {
-                    role: Role::Assistant,
-                    content: String::new(),
-                    attachments: Vec::new(),
-                    usage: Some(record.clone()),
-                }),
-            }
+            open_reply(&mut state, |_| true).usage = Some(record.clone());
+        }
+        ChatEvent::Calls { calls, .. } => {
+            open_reply(&mut state, |m| m.calls.is_empty() && m.usage.is_none()).calls = calls
+                .iter()
+                .map(|call| Call {
+                    call: call.clone(),
+                    result: None,
+                    running: false,
+                })
+                .collect();
         }
         ChatEvent::Done { .. } => {
             state.busy = false;
@@ -165,6 +241,55 @@ mod tests {
         assert_eq!(state.msgs.len(), 2);
     }
 
+    #[test]
+    fn calls_wait_on_their_reply_and_the_answer_goes_in_a_new_one() {
+        let mut state = ChatState::new();
+        state.start_turn(1, "go".into(), Vec::new());
+        let call = ToolCall {
+            id: "c".into(),
+            name: "sh".into(),
+            arguments: "{}".into(),
+        };
+        let events = [
+            ChatEvent::Calls {
+                turn: 1,
+                calls: vec![call],
+            },
+            ChatEvent::Usage {
+                turn: 1,
+                record: Default::default(),
+            },
+            ChatEvent::Done { turn: 1 },
+        ];
+        let mut state = events.iter().fold(state, reduce);
+        assert_eq!(state.msgs.len(), 2);
+        assert!(state.msgs[1].usage.is_some() && state.unanswered());
+        // Unanswered calls still go back with an answer.
+        let history = state.history();
+        assert_eq!(history.len(), 3);
+        assert_eq!(history[2].content, "Not run.");
+        assert_eq!(history[2].tool_call_id.as_deref(), Some("c"));
+
+        state.msgs[1].calls[0].result = Some("ok".into());
+        assert!(!state.unanswered());
+        state.resume(2);
+        assert!(state.busy);
+        let events = [
+            ChatEvent::Usage {
+                turn: 2,
+                record: Default::default(),
+            },
+            ChatEvent::Token {
+                turn: 2,
+                text: "done".into(),
+            },
+        ];
+        let state = events.iter().fold(state, reduce);
+        assert_eq!(state.msgs.len(), 4);
+        assert_eq!(state.msgs[3].content, "done");
+        assert_eq!(state.history()[2].content, "ok");
+    }
+
     fn base() -> ChatState {
         ChatState {
             msgs: vec![
@@ -173,17 +298,22 @@ mod tests {
                     content: "q".into(),
                     attachments: Vec::new(),
                     usage: None,
+                    preset: None,
+                    calls: Vec::new(),
                 },
                 ChatMsg {
                     role: Role::Assistant,
                     content: "Hel".into(),
                     attachments: Vec::new(),
                     usage: None,
+                    preset: None,
+                    calls: Vec::new(),
                 },
             ],
             turn: Some(0),
             busy: true,
             error: None,
+            preset: None,
         }
     }
 
@@ -236,10 +366,13 @@ mod tests {
                 content: "q".into(),
                 attachments: Vec::new(),
                 usage: None,
+                preset: None,
+                calls: Vec::new(),
             }],
             turn: Some(0),
             busy: true,
             error: None,
+            preset: None,
         };
         let next = reduce(
             state,
@@ -267,5 +400,32 @@ mod tests {
             },
         );
         assert_eq!(next.error, None);
+    }
+
+    #[test]
+    fn calls_join_the_reply_already_being_written() {
+        let mut state = ChatState {
+            busy: true,
+            turn: Some(1),
+            ..Default::default()
+        };
+        for event in [
+            ChatEvent::Token {
+                turn: 1,
+                text: "Looking.".into(),
+            },
+            ChatEvent::Calls {
+                turn: 1,
+                calls: Vec::new(),
+            },
+        ] {
+            state = reduce(state, &event);
+        }
+        assert_eq!(state.msgs.len(), 1);
+        // A reply whose usage is in has ended: later calls are a new one.
+        state.msgs[0].usage = Some(Default::default());
+        let calls = Vec::new();
+        state = reduce(state, &ChatEvent::Calls { turn: 1, calls });
+        assert_eq!(state.msgs.len(), 2);
     }
 }

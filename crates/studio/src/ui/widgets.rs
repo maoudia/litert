@@ -7,6 +7,7 @@ use gpui::{
     Window, div, prelude::*, px, svg,
 };
 
+use super::brands::BRANDS;
 use super::theme::Theme;
 
 /// 24×24 stroke icons drawn for this app.
@@ -111,6 +112,7 @@ const ICONS: &[(&str, &str)] = &[
         "link",
         r#"<path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1"/>"#,
     ),
+    ("external", r#"<path d="M7 17L17 7M8 7h9v9"/>"#),
     (
         "asterisk",
         r#"<path d="M12 3v18M4 7.500l16 9M20 7.5l-16 9"/>"#,
@@ -124,10 +126,47 @@ const ICONS: &[(&str, &str)] = &[
         r#"<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>"#,
     ),
     (
-        "brain",
-        r#"<path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 0V6a3 3 0 0 0-3-2zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 0"/>"#,
+        "speaker",
+        r#"<path d="M11 5L6 9H3v6h3l5 4z"/><path d="M15.500 8.500a5 5 0 0 1 0 7M18.500 6a8 8 0 0 1 0 12"/>"#,
     ),
+    (
+        "database",
+        r#"<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.700 3.600 3 8 3s8-1.300 8-3V6M4 12c0 1.700 3.600 3 8 3s8-1.300 8-3"/>"#,
+    ),
+    (
+        "brain",
+        r#"<path d="M12 5a3 3 0 0 0-6 .1 4 4 0 0 0-2.500 5.800 4 4 0 0 0 .500 6.600A4 4 0 1 0 12 18z"/><path d="M12 5a3 3 0 0 1 6 .1 4 4 0 0 1 2.500 5.800 4 4 0 0 1-.500 6.600A4 4 0 1 1 12 18"/><path d="M15 13a4.500 4.500 0 0 1-3-4 4.500 4.500 0 0 1-3 4M17.500 10.500h.500M6 10.500h.500"/>"#,
+    ),
+    (
+        "persona",
+        r#"<circle cx="10" cy="8" r="4"/><path d="M3 21a7 7 0 0 1 12-5M19 12v6M16 15h6"/>"#,
+    ),
+    (
+        "pencil",
+        r#"<path d="M17 3a2.800 2.800 0 0 1 4 4L8 20l-5 1 1-5z"/><path d="M15 5l4 4"/>"#,
+    ),
+    (
+        "continue",
+        r#"<path d="M4 6h16M4 12h10M4 18h6M14 18h6M17 15l3 3-3 3"/>"#,
+    ),
+    (
+        "globe",
+        r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/>"#,
+    ),
+    (
+        "book",
+        r#"<path d="M5 4a2 2 0 0 1 2-2h12v17H7a2 2 0 0 0-2 2zM5 21a2 2 0 0 0 2 1h12v-3"/><path d="M9 7h6M9 11h6"/>"#,
+    ),
+    ("close", r#"<path d="M6 6l12 12M18 6L6 18"/>"#),
     ("plus", r#"<path d="M12 5v14M5 12h14"/>"#),
+    (
+        "panel",
+        r#"<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/>"#,
+    ),
+    (
+        "fork",
+        r#"<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M6 8.5v1a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3v-1M12 12.5v3"/>"#,
+    ),
     ("send", r#"<path d="M12 19V5M6 11l6-6 6 6"/>"#),
 ];
 
@@ -143,17 +182,139 @@ impl AssetSource for Assets {
                 "../../icons/128x128@2x.png"
             ))));
         }
+        if let Some((_, mark)) = BRANDS.iter().find(|(name, _)| path == *name) {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="black"><path d="{mark}"/></svg>"#
+            );
+            return Ok(Some(Cow::Owned(svg.into_bytes())));
+        }
         Ok(ICONS.iter().find(|(name, _)| path == *name).map(|(_, body)| {
             let svg = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
             );
             Cow::Owned(svg.into_bytes())
         }))
     }
 
     fn list(&self, _path: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(ICONS.iter().map(|(name, _)| (*name).into()).collect())
+        Ok(ICONS
+            .iter()
+            .chain(BRANDS)
+            .map(|(name, _)| (*name).into())
+            .collect())
     }
+}
+
+/// Where the loading bar's left edge is: from just off the left to the right.
+fn sweep(delta: f32) -> f32 {
+    delta * 1.3 - 0.3
+}
+
+/// A model load in progress. The server reports no percentage, so the bar
+/// only shows that work goes on, next to the time taken and its last words.
+pub fn loading(id: &str, seconds: u64, log_line: &str, theme: &Theme) -> Div {
+    use gpui::{Animation, AnimationExt, relative};
+    let bar = div()
+        .h(px(4.))
+        .w_full()
+        .rounded_full()
+        .overflow_hidden()
+        .bg(theme.accent_soft)
+        .child(
+            div()
+                .h_full()
+                .w(relative(0.3))
+                .rounded_full()
+                .bg(theme.accent)
+                .with_animation(
+                    "loading-bar",
+                    Animation::new(std::time::Duration::from_millis(1400)).repeat(),
+                    |this, delta| this.ml(relative(sweep(delta))),
+                ),
+        );
+    div()
+        .debug_selector(|| "loading".to_string())
+        .flex()
+        .flex_col()
+        .gap_2()
+        .w_full()
+        .child(div().text_sm().child(format!("Loading {id} · {seconds} s")))
+        .child(bar)
+        .children((!log_line.is_empty()).then(|| {
+            div()
+                .debug_selector(|| "loading-log".to_string())
+                .text_xs()
+                .text_color(theme.muted)
+                .truncate()
+                .child(log_line.to_string())
+        }))
+}
+
+/// The accelerators a model runs on, each with its icon.
+pub fn accelerators(id: &str, runs: &[crate::engine::Backend], theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .gap_1()
+        .children(runs.iter().map(|b| {
+            let name = format!("runs-{id}-{}", b.id());
+            div()
+                .debug_selector(move || name)
+                .flex()
+                .gap_1()
+                .items_center()
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .bg(theme.accent_soft)
+                .text_xs()
+                .text_color(theme.accent)
+                .child(icon(b.id(), 12., theme.accent))
+                .child(b.label())
+        }))
+}
+
+/// The name of an icon-only control, shown on hover.
+struct Tip(&'static str);
+
+impl gpui::Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let theme = Theme::new(cx);
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.card)
+            .shadow_md()
+            .text_xs()
+            .text_color(theme.fg)
+            .child(self.0)
+    }
+}
+
+/// A quiet icon button for the actions under a message.
+pub fn icon_button(
+    id: impl Into<SharedString>,
+    icon_name: &'static str,
+    tip: &'static str,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let id: SharedString = id.into();
+    let selector = id.clone();
+    let hover = theme.hover;
+    div()
+        .id(id)
+        .debug_selector(move || selector.to_string())
+        .p_1()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .tooltip(move |_, cx| cx.new(|_| Tip(tip)).into())
+        .on_click(on_click)
+        .child(icon(icon_name, 14., theme.muted))
 }
 
 pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
@@ -167,6 +328,8 @@ pub fn icon(name: &'static str, size: f32, color: Hsla) -> Svg {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Primary,
+    /// Switched on or selected: tinted rather than filled.
+    Tinted,
     Plain,
     Danger,
 }
@@ -184,6 +347,37 @@ pub fn button(
     build_button(id, icon_name, label, kind, disabled, theme, on_click)
 }
 
+/// A narrow chat bar control whose icon already says what it is: the name
+/// shows on hover, and `label` only says how much is on.
+#[allow(clippy::too_many_arguments)]
+pub fn chip(
+    id: &'static str,
+    icon_name: &'static str,
+    tip: &'static str,
+    label: String,
+    kind: Kind,
+    disabled: bool,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    build_button(
+        id.into(),
+        Some(icon_name),
+        label.into(),
+        kind,
+        disabled,
+        theme,
+        Box::new(on_click),
+    )
+    .px_2()
+    .gap_1()
+    .tooltip(move |_, cx| cx.new(|_| Tip(tip)).into())
+}
+
+fn lifted(kind: Kind) -> bool {
+    kind == Kind::Plain
+}
+
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// `button` without the generics, so there is one copy of it.
@@ -196,10 +390,11 @@ fn build_button(
     theme: &Theme,
     on_click: OnClick,
 ) -> Stateful<Div> {
-    let (bg, fg, border) = match kind {
-        Kind::Primary => (theme.accent, theme.on_accent, theme.accent),
-        Kind::Plain => (theme.card, theme.fg, theme.border),
-        Kind::Danger => (theme.danger_bg, theme.danger, theme.danger_bg),
+    let (bg, fg) = match kind {
+        Kind::Primary => (theme.accent, theme.on_accent),
+        Kind::Tinted => (theme.accent_soft, theme.accent),
+        Kind::Plain => (theme.card, theme.fg),
+        Kind::Danger => (theme.danger_bg, theme.danger),
     };
     let selector = id.to_string();
     let selector_off = selector.clone();
@@ -214,9 +409,11 @@ fn build_button(
         .px_3()
         .py_1()
         .rounded_lg()
-        .border_1()
-        .border_color(border)
         .bg(bg)
+        // A plain button is white on white cards: a hairline and a shadow lift it.
+        .when(lifted(kind), |this| {
+            this.border_1().border_color(theme.border).shadow_sm()
+        })
         .text_color(fg)
         .text_sm()
         .font_weight(FontWeight::MEDIUM)
@@ -240,7 +437,7 @@ pub fn segment(
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let fg = if active { theme.accent } else { theme.muted };
+    let fg = if active { theme.fg } else { theme.muted };
     let id: SharedString = id.into();
     let selector = id.to_string();
     let selected = mark(active, format!("on:{id}"));
@@ -255,13 +452,20 @@ pub fn segment(
         .py_1()
         .rounded_md()
         .text_xs()
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::MEDIUM)
         .text_color(fg)
-        .when(active, |this| this.bg(theme.accent_soft))
         .cursor_pointer()
-        .hover(|s| s.bg(theme.hover))
+        .map(|this| {
+            if active {
+                this.bg(theme.selected).shadow_sm()
+            } else {
+                this.hover(|s| s.bg(theme.hover))
+            }
+        })
         .children(selected)
-        .child(icon(icon_name, 14., fg))
+        .when(!icon_name.is_empty(), |this| {
+            this.child(icon(icon_name, 14., fg))
+        })
         .when(!label.is_empty(), |this| this.child(label))
         .on_click(on_click)
 }
@@ -273,9 +477,39 @@ pub fn segmented(theme: &Theme) -> Div {
         .gap_0p5()
         .p_0p5()
         .rounded_lg()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.bg)
+        .bg(theme.track)
+}
+
+/// The one on/off control. It carries no click of its own inside a row that
+/// already has one.
+pub fn switch(id: impl Into<SharedString>, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    let id: SharedString = id.into();
+    let selector = id.to_string();
+    div()
+        .id(id.clone())
+        .debug_selector(move || selector)
+        .flex()
+        .flex_none()
+        .items_center()
+        .w(gpui::px(34.))
+        .h(gpui::px(20.))
+        .px(gpui::px(2.))
+        .rounded_full()
+        .cursor_pointer()
+        .bg(if on {
+            theme.accent
+        } else {
+            theme.muted.opacity(0.35)
+        })
+        .when(on, |this| this.justify_end())
+        .children(mark(on, format!("on:{id}")))
+        .child(
+            div()
+                .size(gpui::px(16.))
+                .rounded_full()
+                .bg(gpui::white())
+                .shadow_sm(),
+        )
 }
 
 pub fn card(theme: &Theme) -> Div {
@@ -310,7 +544,12 @@ pub fn section(title: &'static str, detail: impl Into<SharedString>, theme: &The
         .gap_2()
         .items_baseline()
         .text_color(theme.muted)
-        .child(div().text_xs().font_weight(FontWeight::BOLD).child(title))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
         .child(div().text_xs().child(detail.into()))
 }
 
@@ -402,8 +641,14 @@ mod tests {
     }
 
     #[test]
+    fn the_loading_bar_sweeps_from_off_screen_to_the_end() {
+        assert!((sweep(0.) + 0.3).abs() < 1e-6 && (sweep(1.) - 1.0).abs() < 1e-6);
+        assert!((sweep(0.5) - 0.35).abs() < 1e-6);
+    }
+
+    #[test]
     fn every_icon_is_served_as_svg() {
-        for (name, _) in ICONS {
+        for (name, _) in ICONS.iter().chain(BRANDS) {
             let bytes = Assets.load(name).unwrap().expect(name);
             assert!(bytes.starts_with(b"<svg"));
         }
@@ -415,6 +660,15 @@ mod tests {
                 .unwrap()
                 .starts_with(b"\x89PNG")
         );
-        assert_eq!(Assets.list("").unwrap().len(), ICONS.len());
+        for vendor in crate::catalog::Npu::ALL {
+            let mark = Assets.load(vendor.icon()).unwrap().unwrap();
+            assert!(String::from_utf8_lossy(&mark).contains(r#"fill="black""#));
+        }
+        assert_eq!(Assets.list("").unwrap().len(), ICONS.len() + BRANDS.len());
+    }
+
+    #[test]
+    fn only_a_plain_button_is_lifted() {
+        assert!(lifted(Kind::Plain) && !lifted(Kind::Tinted));
     }
 }

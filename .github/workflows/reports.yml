@@ -198,15 +198,15 @@ jobs:
 
   mutation-app:
     # The CLI and the Studio, UI included: every mutant must be caught. macOS,
-    # where the whole UI is compiled and tested; sharded because the Studio
-    # has about a thousand mutants. A shard takes up to 3 h on these runners.
+    # where the whole UI is compiled and tested; sharded because the two have
+    # about 3000 mutants. A shard of 250 takes up to 3 h on these runners.
     timeout-minutes: 300
     runs-on: macos-latest
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'push'
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -221,7 +221,7 @@ jobs:
       # the_app_opens opens a real window; once per mutant is hundreds of them.
       - name: Mutation analysis
         run: |
-          cargo mutants -p lmkit-cli -p lmkit-studio --shard ${{ matrix.shard }}/4 \
+          cargo mutants -p lmkit-cli -p lmkit-studio --shard ${{ matrix.shard }}/12 \
             --timeout 180 -o mutation-out -- -- --skip the_app_opens
       - uses: actions/upload-artifact@v7
         if: always()

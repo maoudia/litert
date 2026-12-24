@@ -3,6 +3,8 @@
 
 use serde_json::Value;
 
+use crate::engine::Backend;
+
 pub const API: &str = "https://huggingface.co/api/models";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +54,68 @@ impl Npu {
     }
 }
 
+impl Npu {
+    /// Name of the vendor's mark among the icons.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Npu::Nvidia => "nvidia",
+            Npu::Apple => "apple",
+            Npu::Intel => "intel",
+            Npu::Qualcomm => "qualcomm",
+            Npu::MediaTek => "mediatek",
+            Npu::Tensor => "google",
+        }
+    }
+}
+
+/// How the catalog is ordered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sort {
+    #[default]
+    Popular,
+    Smallest,
+    Largest,
+    Name,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 4] = [Sort::Popular, Sort::Smallest, Sort::Largest, Sort::Name];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sort::Popular => "Most downloaded",
+            Sort::Smallest => "Smallest",
+            Sort::Largest => "Largest",
+            Sort::Name => "Name",
+        }
+    }
+
+    /// Ties keep the order the files arrived in.
+    pub fn apply(self, files: &mut [&CatalogFile]) {
+        match self {
+            Sort::Popular => files.sort_by_key(|f| std::cmp::Reverse(f.downloads)),
+            Sort::Smallest => files.sort_by_key(|f| f.size),
+            Sort::Largest => files.sort_by_key(|f| std::cmp::Reverse(f.size)),
+            Sort::Name => files.sort_by_cached_key(|f| f.file.to_lowercase()),
+        }
+    }
+}
+
+/// The model's page on Hugging Face.
+pub fn page_url(repo: &str) -> String {
+    format!("https://huggingface.co/{repo}")
+}
+
+/// The model card, ready for the markdown renderer.
+pub fn readme_from(api: &str, repo: &str) -> Result<String, String> {
+    let site = api.trim_end_matches("/api/models");
+    let text = ureq::get(format!("{site}/{repo}/raw/main/README.md"))
+        .call()
+        .and_then(|mut response| response.body_mut().read_to_string())
+        .map_err(|e| format!("Hugging Face unreachable: {e}"))?;
+    Ok(crate::markdown::card(&text))
+}
+
 /// `None` for the portable CPU/GPU builds.
 pub fn npu(file: &str) -> Option<Npu> {
     let f = file.to_lowercase();
@@ -80,6 +144,46 @@ fn for_vendor(f: &CatalogFile, vendor: Npu) -> bool {
     }
 }
 
+/// What a published build runs on: vendor builds are compiled for their NPU,
+/// Google's `-it-gpu` files carry only the GPU decoder, and the portable ones
+/// run on GPU and CPU.
+pub fn runs(file: &str) -> &'static [Backend] {
+    match npu(file) {
+        Some(_) => &[Backend::Npu],
+        None if file.to_lowercase().ends_with("-it-gpu.litertlm") => &[Backend::Gpu],
+        None => &[Backend::Gpu, Backend::Cpu],
+    }
+}
+
+/// The hardware a build that cannot load here was made for.
+pub fn made_for(file: &str) -> Option<&'static str> {
+    if runnable(file) {
+        return None;
+    }
+    Some(match npu(file) {
+        Some(Npu::Intel) => "For Intel PCs",
+        Some(Npu::Qualcomm) => "For Qualcomm devices",
+        Some(Npu::MediaTek) => "For MediaTek devices",
+        Some(Npu::Tensor) => "For Pixel phones",
+        Some(Npu::Apple | Npu::Nvidia) | None => "Not for this computer",
+    })
+}
+
+/// What the file name says that the accelerator badges do not.
+pub fn note(file: &str) -> Option<&'static str> {
+    let f = file.to_lowercase();
+    if f.contains("_4k_32k") {
+        Some("Up to 32k context")
+    } else if f.contains("_4k") {
+        Some("4k context")
+    } else if f.ends_with("-it-gpu.litertlm") {
+        // Google's model card: built for the browser's memory limits.
+        Some("Tuned for web")
+    } else {
+        None
+    }
+}
+
 /// A model file for some computer: browser and uncompiled builds load nowhere.
 pub fn listed(file: &str) -> bool {
     let f = file.to_lowercase();
@@ -96,13 +200,25 @@ pub fn runnable(file: &str) -> bool {
         }
 }
 
-/// Speech, embedding and OCR models cannot chat.
-pub fn is_chat(repo: &str) -> bool {
+/// What a model is for when it is not for chat, told from its repo's name.
+pub fn other_use(repo: &str) -> Option<&'static str> {
     let r = repo.to_lowercase();
-    let other = [
-        "embed", "tts", "asr", "parakeet", "kokoro", "whisper", "ocr", "rerank",
-    ];
-    !other.iter().any(|k| r.contains(k))
+    [
+        ("embed", "Embeddings, not chat"),
+        ("rerank", "Reranker, not chat"),
+        ("asr", "Speech to text"),
+        ("parakeet", "Speech to text"),
+        ("whisper", "Speech to text"),
+        ("tts", "Text to speech"),
+        ("kokoro", "Text to speech"),
+        ("ocr", "Text from images"),
+    ]
+    .into_iter()
+    .find_map(|(key, label)| r.contains(key).then_some(label))
+}
+
+pub fn is_chat(repo: &str) -> bool {
+    other_use(repo).is_none()
 }
 
 /// Registry id for an imported file: its name without extension, tidied.
@@ -230,6 +346,45 @@ fn base_from(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::pa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_published_build_names_its_accelerators() {
+        assert_eq!(runs("m_coreai_4k.litertlm"), [Backend::Npu]);
+        assert_eq!(runs("m_intel_PTL.litertlm"), [Backend::Npu]);
+        assert_eq!(runs("m.litertlm"), [Backend::Gpu, Backend::Cpu]);
+        assert_eq!(runs("gemma-4-E2B-it-gpu.litertlm"), [Backend::Gpu]);
+        assert!(listed("gemma-4-E2B-it-gpu.litertlm"));
+    }
+
+    #[test]
+    fn files_sort_by_popularity_size_and_name() {
+        let file = |file: &str, size, downloads| CatalogFile {
+            repo: "o/r".into(),
+            file: file.into(),
+            size,
+            downloads,
+        };
+        let all = [file("b", 2, 1), file("C", 1, 9), file("a", 3, 5)];
+        let order = |sort: Sort| {
+            let mut files: Vec<&CatalogFile> = all.iter().collect();
+            sort.apply(&mut files);
+            files.iter().map(|f| f.file.as_str()).collect::<String>()
+        };
+        assert_eq!(Sort::ALL.map(order), ["Cab", "Cba", "abC", "abC"]);
+        assert_eq!(
+            Sort::ALL.map(Sort::label),
+            ["Most downloaded", "Smallest", "Largest", "Name"]
+        );
+        assert_eq!(page_url("o/r"), "https://huggingface.co/o/r");
+    }
+
+    #[test]
+    fn every_vendor_has_its_mark() {
+        assert_eq!(
+            Npu::ALL.map(Npu::icon),
+            ["nvidia", "apple", "intel", "qualcomm", "mediatek", "google"]
+        );
+    }
 
     #[test]
     fn filters_match_the_repo_or_the_file_and_nvidia_uses_the_named_repo() {
@@ -423,5 +578,38 @@ mod tests {
         assert_eq!(filter(&files, "B.LITERT", None, true, None).len(), 1);
         assert!(!is_chat("c/embeddinggemma"));
         assert_eq!(registry_id("Qwen3_0.6B.litertlm"), "qwen3-0.6b");
+    }
+
+    #[test]
+    fn a_build_says_what_it_is_for() {
+        assert_eq!(made_for("m.litertlm"), None);
+        for (file, device) in [
+            ("m_intel_LNL.litertlm", "For Intel PCs"),
+            ("m_qualcomm_qcs8275.litertlm", "For Qualcomm devices"),
+            ("m_mediatek_mt6993.litertlm", "For MediaTek devices"),
+            ("m_Google_Tensor_G5.litertlm", "For Pixel phones"),
+            ("m_web.litertlm", "Not for this computer"),
+        ] {
+            assert_eq!(made_for(file), Some(device), "{file}");
+        }
+        let apple = made_for("m_coreai_4k.litertlm");
+        assert_eq!(
+            apple,
+            (!cfg!(target_os = "macos")).then_some("Not for this computer")
+        );
+        assert_eq!(note("m_coreai_4k_32k.litertlm"), Some("Up to 32k context"));
+        assert_eq!(note("m_coreai_4k.litertlm"), Some("4k context"));
+        assert_eq!(note("m-it-gpu.litertlm"), Some("Tuned for web"));
+        assert_eq!(note("m.litertlm"), None);
+    }
+
+    #[test]
+    fn a_model_that_cannot_chat_says_what_it_does() {
+        assert_eq!(
+            other_use("o/embeddinggemma-300m"),
+            Some("Embeddings, not chat")
+        );
+        assert_eq!(other_use("o/whisper-tiny"), Some("Speech to text"));
+        assert_eq!(other_use("o/gemma-4"), None);
     }
 }

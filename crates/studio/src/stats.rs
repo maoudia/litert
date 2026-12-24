@@ -60,6 +60,12 @@ impl Record {
     ///
     /// shortcut: the first token after a load includes the load time, which
     /// the server does not report, so that reply reads a low prefill.
+    /// When the reply was made, as a wall-clock time in `zone`.
+    pub fn clock(&self, zone: jiff::tz::TimeZone) -> Option<String> {
+        let at = jiff::Timestamp::from_second(i64::try_from(self.at).ok()?).ok()?;
+        (self.at > 0).then(|| at.to_zoned(zone).strftime("%H:%M").to_string())
+    }
+
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if let Some(backend) = crate::engine::split_spec(&self.model).1 {
@@ -206,6 +212,17 @@ pub fn activity(log: &str, keep_days: usize) -> Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_shows_its_time_when_it_has_one() {
+        let at = |at| Record {
+            at,
+            ..Record::default()
+        };
+        assert_eq!(at(3660).clock(jiff::tz::TimeZone::UTC).unwrap(), "01:01");
+        assert_eq!(at(0).clock(jiff::tz::TimeZone::UTC), None);
+        assert_eq!(at(u64::MAX).clock(jiff::tz::TimeZone::UTC), None);
+    }
 
     #[test]
     fn speeds_need_both_tokens_and_time() {

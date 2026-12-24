@@ -217,14 +217,13 @@ fake_variant!(fake_echo_base, "fake_echo", "fake_litert_lm_echo");
 /// file (`<exe_stem>.args` next to the binary).
 ///
 /// Hard-linked, not copied: on Linux, exec'ing a file another thread just
-/// wrote intermittently fails with ETXTBSY ("Text file busy") — reproduced
-/// at ~40% under 8-thread copy+exec load, 0% with a hard link (no fresh
-/// write) or with a pause after the copy. The link and the base live under
-/// the same temp dir, so they are on one filesystem; the copy+pause fallback
-/// covers exotic setups where the link fails anyway.
+/// wrote intermittently fails with ETXTBSY ("Text file busy"), reproduced
+/// at ~40% under 8-thread copy+exec load. macOS is the other way round: it
+/// sometimes SIGKILLs a binary run through a fresh hard link, so it gets a
+/// copy. The copy+pause also covers setups where linking fails.
 pub fn fake_echo(test_name: &str, dir: &Path) -> PathBuf {
     let dest = dir.join(fake_name(&format!("litert_fake_echo_{test_name}")));
-    if std::fs::hard_link(fake_echo_base(), &dest).is_err() {
+    if cfg!(target_os = "macos") || std::fs::hard_link(fake_echo_base(), &dest).is_err() {
         std::fs::copy(fake_echo_base(), &dest).expect("copy fake echo binary");
         std::thread::sleep(Duration::from_millis(2));
     }

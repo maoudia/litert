@@ -104,6 +104,19 @@ impl TextInput {
         &self.content
     }
 
+    /// Change what an empty input says.
+    pub fn set_placeholder(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.placeholder.as_ref() != text {
+            self.placeholder = text.to_string().into();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
     /// Replace the content (cursor moves to the end).
     pub fn set_content(&mut self, text: &str, cx: &mut Context<Self>) {
         self.content = text.to_string().into();
