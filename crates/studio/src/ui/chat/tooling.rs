@@ -164,7 +164,7 @@ impl ChatView {
         .detach();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(in crate::ui) fn has_importable(&self) -> bool {
         !self.importable.is_empty()
     }
