@@ -1005,6 +1005,10 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let _ = stream.read(&mut [0; 4096]);
             stream.write_all(reply.as_bytes()).unwrap();
+            // Closing with request bytes unread resets the connection on
+            // Windows, and the reply is lost.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
         });
         port
     }
