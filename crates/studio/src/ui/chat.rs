@@ -105,14 +105,57 @@ impl Thinking {
     }
 }
 
-const STARTERS: [&str; 4] = [
-    "Explain how a neural network learns",
-    "Write a Python function that reverses a list",
-    "Draft a short, friendly follow-up email",
-    "Give me three ideas for dinner tonight",
+/// What an empty chat offers to ask, one of each row: learn, code, write,
+/// decide. Nothing that needs news or the weather, the model is offline.
+const STARTERS: [[&str; 6]; 4] = [
+    [
+        "Explain how a neural network learns",
+        "Explain quantum computing like I'm five",
+        "Why is the sky blue but sunsets red?",
+        "Quiz me on world capitals",
+        "Teach me ten useful phrases in Japanese",
+        "How does public-key encryption work?",
+    ],
+    [
+        "Write a Python function that reverses a list",
+        "Build a snake game in HTML and JavaScript",
+        "Draw a login flow as a Mermaid diagram",
+        "Explain this regex: ^\\d{4}-\\d{2}-\\d{2}$",
+        "Write a shell script that backs up a folder",
+        "Give me a mock coding interview question",
+    ],
+    [
+        "Draft a short, friendly follow-up email",
+        "Write a haiku about debugging at 3 a.m.",
+        "Tell me a story where the villain is right",
+        "Help me politely decline a meeting",
+        "Turn my rough notes into a clear summary",
+        "Write a toast for a friend's birthday",
+    ],
+    [
+        "Give me three ideas for dinner tonight",
+        "Plan a three-day trip to Kyoto",
+        "Make me a 20-minute workout with no equipment",
+        "Recommend five books that change how you think",
+        "Help me choose between two job offers",
+        "Play twenty questions with me",
+    ],
 ];
 
+/// The four shown for `seed`: each row is turned by its own digit of it.
+fn starters(seed: u64) -> [&'static str; 4] {
+    [0, 1, 2, 3].map(|row| STARTERS[row][(seed / 6u64.pow(row as u32) % 6) as usize])
+}
+
+fn now_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as u64)
+}
+
 pub struct ChatView {
+    /// Which starters the empty chat shows; a new chat draws again.
+    seed: u64,
     cmds: Result<ChatCmds, String>,
     bridge: Arc<ChatBridge>,
     tx: Sender<ChatEvent>,
@@ -256,6 +299,7 @@ impl ChatView {
             mcp_errors: Default::default(),
             rounds: 0,
             allowed: Default::default(),
+            seed: now_seed(),
             cli_base: None,
             recording: None,
             recorder: record::start,
@@ -829,6 +873,7 @@ impl ChatView {
     /// Start a blank conversation.
     pub fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.state = ChatState::new();
+        self.seed = now_seed();
         self.current_session = None;
         self.notice = None;
         self.stopping = false;
@@ -1820,7 +1865,7 @@ impl gpui::Render for ChatView {
                                 .child("Everything runs on this computer."),
                         )
                         .child(div().flex().flex_wrap().justify_center().gap_2().children(
-                            STARTERS.map(|starter| {
+                            starters(self.seed).map(|starter| {
                                 widgets::button(
                                     starter,
                                     Some("spark"),
@@ -1914,6 +1959,7 @@ impl gpui::Render for ChatView {
             }))
             .flex_none()
             .gap_2()
+            .children(self.password_form(&theme, cx))
             // A long list scrolls instead of pushing the composer off screen.
             .children(menu.map(|menu| {
                 div()
@@ -3076,8 +3122,9 @@ mod ui_tests {
         });
         assert!(view.read_with(cx, |v, _| v.state.msgs.is_empty() && !v.sending));
 
-        click(cx, STARTERS[1]);
-        assert_eq!(draft(&view, cx), STARTERS[1]);
+        let starter = view.read_with(cx, |v, _| starters(v.seed)[1]);
+        click(cx, starter);
+        assert_eq!(draft(&view, cx), starter);
         click(cx, "chat-send");
         answered(&view, cx);
         assert_eq!(draft(&view, cx), "");
@@ -3620,6 +3667,53 @@ mod ui_tests {
         // What it printed can go into the next message.
         click(cx, "term-quote");
         assert!(draft(&view, cx).contains("$ echo from-model\n"));
+
+        // Always allow covers that exact command there, and no other.
+        let ran = session.reports().len();
+        answered(&view, cx);
+        set_msgs(&view, ask("c", r#"{"command":"echo kept"}"#), cx);
+        click(cx, "call-always-1-0");
+        settle(cx, |_| session.reports().len() == ran + 1);
+        answered(&view, cx);
+        set_msgs(&view, ask("d", r#"{"command":"echo other"}"#), cx);
+        view.update(cx, |v, cx| v.advance(cx));
+        cx.run_until_parked();
+        assert_eq!(session.reports().len(), ran + 1);
+        set_msgs(&view, ask("e", r#"{"command":"echo kept"}"#), cx);
+        view.update(cx, |v, cx| v.advance(cx));
+        settle(cx, |_| session.reports().len() == ran + 2);
+
+        // A password question gets a form of its own.
+        assert!(!shown(cx, "password-form"));
+        let number = session
+            .run("printf 'Password: '; read x; echo typed $x")
+            .unwrap();
+        // The terminal view looks for new output on a timer.
+        let tick = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+        };
+        settle(cx, |cx| {
+            tick(cx);
+            shown(cx, "password-form")
+        });
+        view.update(cx, |v, cx| {
+            let input = v.terminals.password.clone();
+            input.update(cx, |input, cx| input.set_content("s3cretpw", cx));
+        });
+        click(cx, "password-send");
+        let report = session.wait(number, std::time::Duration::from_secs(10));
+        assert!(report.output.contains("typed ••••"), "{}", report.output);
+        settle(cx, |cx| {
+            tick(cx);
+            !shown(cx, "password-form")
+        });
+        // Enter does the same as the button, and nothing is sent unasked.
+        view.update(cx, |v, cx| {
+            let input = v.terminals.password.clone();
+            input.update(cx, |_, cx| cx.emit(TextInputEvent::Submit));
+        });
 
         // A pending command does not follow to another session.
         answered(&view, cx);
@@ -5113,6 +5207,16 @@ mod ui_tests {
             assert_eq!(v.state.error, None);
             assert_eq!(v.pending.len(), 1);
         });
+    }
+
+    #[test]
+    fn starters_take_one_of_each_row_and_every_one_can_show() {
+        assert_eq!(starters(0), [0, 1, 2, 3].map(|row| STARTERS[row][0]));
+        let last = 6u64.pow(4) - 1;
+        assert_eq!(starters(last), [0, 1, 2, 3].map(|row| STARTERS[row][5]));
+        assert_eq!(starters(1 + 6 * 2)[0], STARTERS[0][1]);
+        assert_eq!(starters(1 + 6 * 2)[1], STARTERS[1][2]);
+        assert!(now_seed() > 0);
     }
 
     #[test]

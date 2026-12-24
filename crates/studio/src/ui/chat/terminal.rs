@@ -75,13 +75,20 @@ pub(super) struct Terminals {
     /// A shell is being asked to mark its commands.
     asking: bool,
     pub host_input: Entity<TextInput>,
+    pub password: Entity<TextInput>,
+    _password_sub: Subscription,
     _host_sub: Subscription,
 }
 
 impl Terminals {
     pub fn new(cx: &mut Context<ChatView>) -> Self {
         let host_input = cx.new(|cx| TextInput::new("user@host or user@host:port, Enter", cx));
+        let password = cx.new(|cx| TextInput::new_masked("Password, then Enter", cx));
         Self {
+            _password_sub: cx.subscribe(&password, |view, _, _: &TextInputEvent, cx| {
+                view.send_password(cx)
+            }),
+            password,
             open: Vec::new(),
             part: Part::Screen,
             files: Files::default(),
@@ -123,6 +130,60 @@ impl ChatView {
         session.host.as_deref()
     }
 
+    /// Hand what was typed in the password form to the terminal in front.
+    fn send_password(&mut self, cx: &mut Context<Self>) {
+        let input = &self.terminals.password;
+        let secret = input.read(cx).content().to_string();
+        input.update(cx, |input, cx| input.set_content("", cx));
+        if let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|s| s.password_prompt().is_some())
+        {
+            session.answer_password(&secret);
+        }
+        cx.notify();
+    }
+
+    /// The form for a password `sudo` or `ssh` waits for, above the composer.
+    pub(super) fn password_form(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let session = self.session.as_ref()?;
+        let question = session.password_prompt()?;
+        Some(
+            div()
+                .debug_selector(|| "password-form".to_string())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_xl()
+                .border_1()
+                .border_color(theme.warn)
+                .bg(theme.card)
+                .child(div().font_family("Menlo").text_xs().child(question))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().flex_1().child(self.terminals.password.clone()))
+                        .child(widgets::button(
+                            "password-send",
+                            None,
+                            "Send",
+                            Kind::Primary,
+                            false,
+                            theme,
+                            cx.listener(|view, _: &ClickEvent, _w, cx| view.send_password(cx)),
+                        )),
+                )
+                .child(div().text_xs().text_color(theme.muted).child(format!(
+                    "Typed into the terminal on {}. The model never sees it.",
+                    session.name
+                ))),
+        )
+    }
+
     /// The user allowed the model's command.
     pub(super) fn run_in_terminal(&mut self, id: String, call: ToolCall, cx: &mut Context<Self>) {
         let session = self.session.clone();
@@ -134,7 +195,7 @@ impl ChatView {
                 .ok_or_else(|| "missing \"command\"".to_string())?;
             let session = session.ok_or_else(|| "no shell session is open".to_string())?;
             let number = session.run(command)?;
-            Ok::<_, String>(report(&session.wait(number, MODEL_WAIT)))
+            Ok::<_, String>(report(&session.wait_for_user(number, MODEL_WAIT)))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|e| format!("Error: {e}"));
@@ -182,6 +243,8 @@ impl ChatView {
             self.close_terminal(cx);
         }
         let view = cx.new(|cx| TermView::new(term.clone(), cx));
+        // A password question shows up in the chat as soon as it is printed.
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
         self.terminals.open.push((term.clone(), view));
         self.show_terminal(Some(term), cx);
     }
@@ -200,6 +263,10 @@ impl ChatView {
         self.session = session;
         self.terminals.part = Part::Screen;
         self.terminals.files = Files::default();
+        // What was typed for one machine never goes to another.
+        self.terminals
+            .password
+            .update(cx, |input, cx| input.set_content("", cx));
         self.terminal_error = None;
         for id in pending {
             self.refuse_call(&id, cx);

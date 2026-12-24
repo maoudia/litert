@@ -27,8 +27,8 @@ pub(super) fn asked(name: &str, arguments: &str) -> String {
     let key = match name {
         "web_search" => "query",
         "web_fetch" => "url",
-        // The only thing it reads, so nothing that runs is left out.
-        "run_command" => "command",
+        // The only thing they read, so nothing that runs is left out.
+        "run_command" | "terminal_run" => "command",
         _ => return arguments.to_string(),
     };
     serde_json::from_str::<serde_json::Value>(arguments)
@@ -38,10 +38,11 @@ pub(super) fn asked(name: &str, arguments: &str) -> String {
 }
 
 /// What "Always allow" would cover: this exact command, writes to this one
-/// file, or else the tool. A terminal command is asked about every time.
-fn grant(call: &ToolCall) -> Option<(String, String)> {
+/// file, or else the tool. A terminal command is tied to `machine`, the one
+/// its terminal is on.
+fn grant(call: &ToolCall, machine: Option<&str>) -> Option<(String, String)> {
     let what = match call.name.as_str() {
-        super::terminal::TOOL => return None,
+        super::terminal::TOOL => format!("{}\n{}", machine?, call.arguments),
         "run_command" => call.arguments.clone(),
         // No path to tie it to: nothing to remember.
         "write_file" => serde_json::from_str::<serde_json::Value>(&call.arguments).ok()?["path"]
@@ -56,6 +57,7 @@ fn grant(call: &ToolCall) -> Option<(String, String)> {
 fn covers(name: &str) -> &'static str {
     match name {
         "run_command" => "this exact command",
+        super::terminal::TOOL => "this exact command on this machine",
         "write_file" => "writing this file",
         _ => "this tool",
     }
@@ -253,7 +255,7 @@ impl ChatView {
         // A tool switched off since it was allowed does not run by itself.
         let offered = self.offered(cx);
         let granted = |call: &ToolCall| {
-            grant(call).is_some_and(|g| self.allowed.contains(&g))
+            grant(call, self.machine()).is_some_and(|g| self.allowed.contains(&g))
                 && offered
                     .iter()
                     .any(|t| t["function"]["name"] == call.name.as_str())
@@ -344,9 +346,17 @@ impl ChatView {
         cx.notify();
     }
 
+    /// The name of the open terminal's machine.
+    fn machine(&self) -> Option<&str> {
+        self.session.as_ref().map(|s| s.name.as_str())
+    }
+
     /// Allow call `id`, and from now on what it asks for.
     fn always_allow(&mut self, id: &str, cx: &mut Context<Self>) {
-        let granted = self.call_mut(id).and_then(|c| grant(&c.call));
+        let machine = self.machine().map(str::to_string);
+        let granted = self
+            .call_mut(id)
+            .and_then(|c| grant(&c.call, machine.as_deref()));
         self.allowed.extend(granted);
         self.run_call(id, cx);
     }
@@ -448,7 +458,7 @@ impl ChatView {
                         )
                     })
                     .when(asking, |this| {
-                        let grantable = grant(&c.call).is_some();
+                        let grantable = grant(&c.call, self.machine()).is_some();
                         let (once, always) = (id.clone(), id);
                         this.children(grantable.then(|| {
                             div().text_xs().text_color(theme.muted).child(format!(
@@ -812,15 +822,23 @@ mod tests {
 
     #[test]
     fn always_allow_is_as_narrow_as_the_harm_it_could_do() {
-        let of = |name: &str, arguments: &str| {
-            grant(&ToolCall {
+        let on = |machine: Option<&str>, name: &str, arguments: &str| {
+            let call = ToolCall {
                 id: "c".into(),
                 name: name.into(),
                 arguments: arguments.into(),
-            })
+            };
+            grant(&call, machine)
         };
+        let of = |name: &str, arguments: &str| on(None, name, arguments);
         let said = |name: &str, what: &str| Some((name.to_string(), what.to_string()));
-        assert_eq!(of(super::super::terminal::TOOL, "{}"), None);
+        let terminal = super::super::terminal::TOOL;
+        assert_eq!(of(terminal, "{}"), None);
+        assert_eq!(
+            on(Some("me@box"), terminal, "{}"),
+            said(terminal, "me@box\n{}")
+        );
+        assert_eq!(covers(terminal), "this exact command on this machine");
         assert_eq!(
             of("run_command", r#"{"command":"ls"}"#),
             said("run_command", r#"{"command":"ls"}"#)

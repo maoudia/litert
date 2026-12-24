@@ -89,9 +89,19 @@ struct State {
     /// The row where the shell was asked; `None` clears the screen instead.
     asked_at: Option<u16>,
     closed: bool,
+    /// Passwords typed through the app's form, kept out of every report in
+    /// case the program that asked echoes them.
+    hidden: Vec<String>,
 }
 
 impl State {
+    /// `text` without the passwords that were typed.
+    fn scrub(&self, text: String) -> String {
+        self.hidden
+            .iter()
+            .fold(text, |text, secret| text.replace(secret, "••••"))
+    }
+
     /// What tidies the screen after the setup, in the notation of `printf`.
     fn tidy(&self) -> String {
         let Some(top) = self.asked_at else {
@@ -106,9 +116,10 @@ impl State {
             return;
         }
         let output = self.printed.take();
+        let output = self.scrub(output.unwrap_or_else(|| plain(&self.capture)));
         self.reports.push_back(Report {
             command: std::mem::take(&mut self.command),
-            output: output.unwrap_or_else(|| plain(&self.capture)),
+            output,
             status: Some(status),
         });
         if self.reports.len() > REPORTS {
@@ -164,17 +175,30 @@ impl State {
 
     /// The cursor follows a question of `ssh` or `sudo`.
     fn asks(&self) -> bool {
+        self.password_question().is_some()
+            || self
+                .question()
+                .to_lowercase()
+                .ends_with("(yes/no/[fingerprint])?")
+    }
+
+    /// The line the cursor is on, up to the cursor.
+    fn question(&self) -> String {
         let screen = self.screen.screen();
         let (row, col) = screen.cursor_position();
         // A long question goes over several rows.
         let first = (0..row).rev().take_while(|r| screen.row_wrapped(*r)).last();
-        let line = screen
-            .contents_between(first.unwrap_or(row), 0, row, col)
-            .to_lowercase();
-        let line = line.trim_end();
-        line.ends_with("password:")
-            || line.ends_with("(yes/no/[fingerprint])?")
-            || (line.contains("[sudo]") || line.contains("passphrase")) && line.ends_with(':')
+        let line = screen.contents_between(first.unwrap_or(row), 0, row, col);
+        line.trim_end().to_string()
+    }
+
+    /// The question, when it wants a password or a passphrase.
+    fn password_question(&self) -> Option<String> {
+        let line = self.question();
+        let low = line.to_lowercase();
+        let asks = low.ends_with("password:")
+            || (low.contains("[sudo]") || low.contains("passphrase")) && low.ends_with(':');
+        asks.then_some(line)
     }
 }
 
@@ -535,6 +559,7 @@ impl Term {
                 setup: Setup::Off,
                 asked_at: None,
                 closed: false,
+                hidden: Vec::new(),
             }),
             changed: Condvar::new(),
             version: AtomicU64::new(0),
@@ -721,7 +746,7 @@ impl Term {
         let state = self.shared.wait(limit, |s| s.ended > number);
         if state.ended <= number {
             let output = if state.started {
-                plain(&state.capture)
+                state.scrub(plain(&state.capture))
             } else {
                 String::new()
             };
@@ -739,6 +764,31 @@ impl Term {
     /// The commands that ended, oldest first.
     pub fn reports(&self) -> Vec<Report> {
         self.shared.lock().reports.iter().cloned().collect()
+    }
+
+    /// What `ssh` or `sudo` asks, while it waits for a password.
+    pub fn password_prompt(&self) -> Option<String> {
+        let state = self.shared.lock();
+        state.password_question().filter(|_| !state.closed)
+    }
+
+    /// Type a password at the question. Nothing else keeps it.
+    pub fn answer_password(&self, secret: &str) {
+        if !secret.is_empty() {
+            self.shared.lock().hidden.push(secret.to_string());
+        }
+        self.send(format!("{secret}\r").as_bytes());
+    }
+
+    /// [`Term::wait`], for longer while the user is asked for a password.
+    pub fn wait_for_user(&self, number: u64, limit: Duration) -> Report {
+        (1..5).fold(self.wait(number, limit), |report, _| {
+            if report.status.is_none() && self.password_prompt().is_some() {
+                self.wait(number, limit)
+            } else {
+                report
+            }
+        })
     }
 
     /// The command that runs now.
@@ -1324,5 +1374,29 @@ mod tests {
         let shared = term.shared.clone();
         drop(term);
         assert!(shared.lock().closed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_password_is_asked_for_typed_and_kept_out_of_the_report() {
+        let term = plain_shell(&[]);
+        assert_eq!(term.password_prompt(), None);
+        // A program that echoes what it reads, the worst case.
+        let number = term
+            .run("printf '[sudo] password for me: '; read x; echo got $x")
+            .unwrap();
+        let limit = Duration::from_millis(300);
+        let waiting = term.wait_for_user(number, limit);
+        assert_eq!(waiting.status, None);
+        assert_eq!(
+            term.password_prompt().as_deref(),
+            Some("[sudo] password for me:")
+        );
+        term.answer_password("hunter22");
+        let report = term.wait_for_user(number, Duration::from_secs(10));
+        assert!(report.output.contains("got ••••"), "{}", report.output);
+        assert!(!report.output.contains("hunter22"), "{}", report.output);
+        // An empty answer is only Enter.
+        term.answer_password("");
     }
 }

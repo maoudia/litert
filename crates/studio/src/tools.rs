@@ -216,7 +216,8 @@ pub fn runs_unasked(call: &ToolCall, enabled: &Enabled, read_only: bool) -> bool
     match call.name.as_str() {
         "load_skill" => !enabled.skills.is_empty(),
         "web_search" => enabled.search,
-        // A shell on a real machine: asked every time, at every level.
+        // A shell on a real machine: no level lets it run unasked, only
+        // "Always allow" for that exact command there.
         "terminal_run" => false,
         _ => match enabled.approval {
             Approval::Ask => false,
