@@ -1226,23 +1226,26 @@ mod tests {
 
     /// The shells here that can mark their commands.
     fn marking_shells() -> Vec<Arc<Term>> {
-        let bash = [
-            "/opt/homebrew/bin/bash",
-            "/usr/local/bin/bash",
-            "/usr/bin/bash",
+        // One closure starts them all, so the gate does not ask for a bash
+        // that a machine may not have.
+        const BASH: &[&str] = &["--norc", "--noprofile", "-i"];
+        let shells = [
+            ("/opt/homebrew/bin/bash", BASH),
+            ("/usr/local/bin/bash", BASH),
+            ("/usr/bin/bash", BASH),
+            ("/bin/zsh", &["-f", "-i"]),
         ];
-        let bash = bash.into_iter().filter(|p| {
+        let marks = |p: &str| {
             let mut asked = Command::new(p);
             asked.args(["-c", "((BASH_VERSINFO[0] >= 5))"]);
-            asked.status().is_ok_and(|s| s.success())
-        });
-        let mut shells: Vec<_> = bash
-            .take(1)
-            .map(|p| program(p, &["--norc", "--noprofile", "-i"]))
-            .collect();
-        let zsh = Some("/bin/zsh").filter(|p| Path::new(p).is_file());
-        shells.extend(zsh.map(|p| program(p, &["-f", "-i"])));
+            p.ends_with("zsh") && Path::new(p).is_file()
+                || matches!(asked.status(), Ok(s) if s.success())
+        };
         shells
+            .into_iter()
+            .filter(|(p, _)| marks(p))
+            .map(|(p, args)| program(p, args))
+            .collect()
     }
 
     #[test]

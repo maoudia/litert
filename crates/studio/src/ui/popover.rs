@@ -723,6 +723,8 @@ mod tests {
         monitor.update(cx, |m, cx| {
             m.health.system.ram_used = Some(1 << 30);
             m.health.system.ram_total = Some(2 << 30);
+            // CI's virtual Mac has no Neural Engine to read.
+            m.health.system.npu_busy = Some(true);
             m.history.push_back([Some(95), None]);
             m.history.push_back([Some(20), Some(40)]);
             cx.notify();

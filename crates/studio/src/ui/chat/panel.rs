@@ -115,7 +115,7 @@ pub(super) struct Panel {
     pub(super) tab: Option<PanelTab>,
     /// The call shown: which reply, and which of its calls.
     call: (usize, usize),
-    history: Vec<Readings>,
+    pub(super) history: Vec<Readings>,
     /// Reads the computer while the Monitor tab is up; dropping it stops it.
     sampling: Option<Task<()>>,
     /// Site icons by host; `None` while on its way or when there is none.
