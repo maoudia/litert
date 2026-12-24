@@ -1461,10 +1461,9 @@ mod tests {
         let limit = Duration::from_millis(300);
         let waiting = term.wait_for_user(number, limit);
         assert_eq!(waiting.status, None);
-        assert_eq!(
-            term.password_prompt().as_deref(),
-            Some("[sudo] password for me:")
-        );
+        // Linux's sh can leave its own "$ " in front.
+        let asked = term.password_prompt().unwrap();
+        assert!(asked.ends_with("[sudo] password for me:"), "{asked}");
         term.answer_password("hunter22");
         let report = term.wait_for_user(number, Duration::from_secs(10));
         assert!(report.output.contains("got ••••"), "{}", report.output);
