@@ -1463,7 +1463,7 @@ mod tests {
         assert_eq!(waiting.status, None);
         // Linux's sh can leave its own "$ " in front.
         let asked = term.password_prompt().unwrap();
-        assert!(asked.ends_with("[sudo] password for me:"), "{asked}");
+        assert!(asked.ends_with("[sudo] password for me:"));
         term.answer_password("hunter22");
         let report = term.wait_for_user(number, Duration::from_secs(10));
         assert!(report.output.contains("got ••••"), "{}", report.output);
