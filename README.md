@@ -201,12 +201,15 @@ keeps the command layer over `lmkit-core` and renders:
 ### What the model may run
 
 A model can be wrong, or be told what to do by a page it read, so what it asks
-to run waits for **Allow** unless you say otherwise. Three levels: **Ask** (the
+to run waits for **Allow** unless you say otherwise. Four levels: **Ask** (the
 default), **Reads** (ordinary files of the working folder and tools an MCP
 server marks read-only are read without asking; hidden files and anything
-outside the folder still ask) and **Auto** (everything runs; it goes back to Ask when the app
-restarts). Turning Search on or enabling a skill lets those run at any level.
-A terminal command always asks.
+outside the folder still ask), **Auto** (everything runs but terminal commands,
+which still ask) and **Full auto**. **Full auto is dangerous**: nothing asks,
+commands on your server included, and a page or a command's output can trick the
+model into deleting or sending data. A red line above the message box says it is
+on. Both Auto levels go back to Ask when the app restarts. Turning Search on or
+enabling a skill lets those run at any level.
 Each request offers **Deny**, **Allow once** and **Always allow**. The last
 lasts until the app restarts or you pick a level again, and covers the same
 command for `run_command`, the same file for `write_file`, and the whole tool

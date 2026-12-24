@@ -561,6 +561,40 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// Said for as long as nothing waits for an OK, with the way out.
+    pub(super) fn danger_line(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        (self.enabled.approval == Approval::Full).then(|| {
+            div()
+                .debug_selector(|| "full-auto".to_string())
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .rounded_lg()
+                .bg(theme.danger_bg)
+                .text_xs()
+                .text_color(theme.danger)
+                .child(
+                    div()
+                        .flex_1()
+                        .child("Full auto: the model runs any command without asking you."),
+                )
+                .child(widgets::button(
+                    "full-auto-off",
+                    None,
+                    "Turn off",
+                    Kind::Danger,
+                    false,
+                    theme,
+                    cx.listener(|view, _: &gpui::ClickEvent, _w, cx| {
+                        view.enabled.approval = Approval::Ask;
+                        view.keep(cx);
+                    }),
+                ))
+        })
+    }
+
     pub(super) fn tools_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let approval = self.enabled.approval;
         let levels = Approval::EACH.map(|level| {
@@ -594,10 +628,10 @@ impl ChatView {
                 div()
                     .px_2()
                     .text_xs()
-                    .text_color(if approval == Approval::Auto {
-                        theme.warn
-                    } else {
-                        theme.muted
+                    .text_color(match approval {
+                        Approval::Full => theme.danger,
+                        Approval::Auto => theme.warn,
+                        _ => theme.muted,
                     })
                     .child(approval.explain()),
             );

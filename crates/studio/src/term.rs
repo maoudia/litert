@@ -299,6 +299,25 @@ impl Shared {
     }
 }
 
+/// The commands of a `bash` or `zsh` history file, newest first, each once.
+pub fn history_of(text: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    text.lines()
+        .rev()
+        // `zsh` may put the time before the command, `bash` on its own line.
+        .map(|line| match line.strip_prefix(": ") {
+            Some(timed) => timed.split_once(';').map_or(line, |(_, command)| command),
+            None => line,
+        })
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        // Not the app's own marks, which the user never typed.
+        .filter(|line| !line.contains(r"\033]777;"))
+        .filter(|line| seen.insert(line.to_string()))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Text without terminal codes.
 fn plain(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
@@ -766,6 +785,55 @@ impl Term {
         self.shared.lock().reports.iter().cloned().collect()
     }
 
+    /// Whether the login over SSH is through: the shared connection answers.
+    fn logged_in(&self, ssh: &str) -> bool {
+        let Some(target) = self.host.as_deref().and_then(|h| target(h).ok()) else {
+            return false;
+        };
+        self.socket.is_some()
+            && Command::new(ssh)
+                .args(["-O", "check"])
+                .args(shared_connection(self.socket.as_deref(), "no"))
+                .args(target)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+    }
+
+    /// Nothing is asked and no full-screen program has the screen.
+    pub fn quiet(&self) -> bool {
+        let state = self.shared.lock();
+        !state.closed && !state.screen.screen().alternate_screen() && !state.asks()
+    }
+
+    /// Track commands on a host without being told to: once `ready` says the
+    /// login is through and the screen has stood still for `pause`.
+    fn capture_once_ready(&self, ready: impl Fn(&Self) -> bool, pause: Duration) {
+        for _ in 0..120 {
+            if self.closed() || self.integrated() {
+                return;
+            }
+            let before = self.version();
+            std::thread::sleep(pause);
+            if ready(self) && self.quiet() && self.version() == before {
+                // A shell that refuses still runs commands; the button stays.
+                let _ = self.integrate(false);
+                return;
+            }
+        }
+    }
+
+    /// [`Term::capture_once_ready`], on the side, for a shell on a host.
+    pub fn capture_after_login(self: &Arc<Self>) {
+        if self.host.is_some() {
+            let term = self.clone();
+            std::thread::spawn(move || {
+                term.capture_once_ready(|t| t.logged_in("ssh"), Duration::from_secs(1))
+            });
+        }
+    }
+
     /// What `ssh` or `sudo` asks, while it waits for a password.
     pub fn password_prompt(&self) -> Option<String> {
         let state = self.shared.lock();
@@ -789,6 +857,11 @@ impl Term {
                 report
             }
         })
+    }
+
+    /// How many commands have ended: it tells a new one from the last.
+    pub fn ended(&self) -> u64 {
+        self.shared.lock().ended
     }
 
     /// The command that runs now.
@@ -1398,5 +1471,55 @@ mod tests {
         assert!(!report.output.contains("hunter22"), "{}", report.output);
         // An empty answer is only Enter.
         term.answer_password("");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_turns_itself_on_once_the_login_is_through() {
+        let pause = Duration::from_millis(300);
+        let mut bash = CommandBuilder::new("/bin/zsh");
+        bash.args(["-f", "-i"]);
+        let term = Term::spawn(Some("box".into()), None, secret(), bash).unwrap();
+        // No shared connection, so no login to see.
+        assert!(!term.logged_in("ssh"));
+        term.capture_once_ready(|_| false, Duration::from_millis(1));
+        assert!(!term.integrated());
+        term.capture_once_ready(|_| true, pause);
+        assert!(term.integrated() && term.quiet());
+        // Already on: nothing to do.
+        term.capture_once_ready(|_| panic!("on already"), pause);
+        term.close();
+        assert!(!term.quiet());
+        assert!(!plain_shell(&[]).logged_in("true"));
+    }
+
+    #[test]
+    fn the_shared_connection_says_whether_the_login_is_through() {
+        let term = |socket: Option<PathBuf>| {
+            let mut sleep = CommandBuilder::new("/bin/sleep");
+            sleep.arg("60");
+            Term::spawn(Some("box".into()), socket, secret(), sleep).unwrap()
+        };
+        let folder = tempfile::tempdir().unwrap();
+        let shared = term(Some(folder.path().join("mine").join("s")));
+        assert!(shared.logged_in("true"));
+        assert!(!shared.logged_in("false"));
+        assert!(!term(None).logged_in("true"), "nothing to check");
+        // A host is waited for on the side.
+        let held = Arc::strong_count(&shared);
+        shared.capture_after_login();
+        assert!(Arc::strong_count(&shared) > held, "someone waits");
+        let shut = plain_shell(&[]);
+        shut.close();
+        shut.capture_once_ready(|_| panic!("closed"), Duration::from_millis(1));
+    }
+
+    #[test]
+    fn a_history_file_is_read_newest_first_and_each_command_once() {
+        let file = "ls\n: 17:0;git status\n#1700000000\n\n  ls  \ncd /tmp\n";
+        assert_eq!(history_of(file), ["cd /tmp", "ls", "git status"]);
+        // The app's own setup is in the shell's history too.
+        let file = format!("id\n{}\n{}\n", ask("s"), line("ls", "s"));
+        assert_eq!(history_of(&file), ["id"]);
     }
 }

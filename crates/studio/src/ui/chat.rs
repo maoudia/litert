@@ -31,6 +31,7 @@ use crate::ui::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{self, Kind};
 
+mod bar;
 mod files;
 mod grid;
 mod panel;
@@ -38,6 +39,11 @@ mod projects;
 mod rail;
 mod servers;
 mod terminal;
+pub(super) use bar::{LeaveBar, ToggleBar};
+#[cfg(target_os = "macos")]
+pub(super) const BAR_KEY: &str = "cmd-i";
+#[cfg(not(target_os = "macos"))]
+pub(super) const BAR_KEY: &str = "ctrl-shift-i";
 mod tooling;
 mod voice;
 use panel::PanelTab;
@@ -414,6 +420,7 @@ impl ChatView {
         let (preset, system) = preset.map(|p| (p.name.clone(), p.system.clone())).unzip();
         let offered = self.offered(cx);
         let how = crate::tools::how_to(&offered, self.remote_host());
+        let terminal = self.terminal_context();
         let project = self.projects.active().map(|p| p.folder.clone());
         // The catalog only helps a model that can then read a skill.
         let catalog = (!offered.is_empty())
@@ -447,6 +454,10 @@ impl ChatView {
                     Some(system) => format!("{system}\n\n{how}"),
                     None => how,
                 });
+            }
+            if let Some(terminal) = terminal {
+                let system = target.system.into_iter().chain([terminal]);
+                target.system = Some(system.collect::<Vec<_>>().join("\n\n"));
             }
             if let Some(catalog) = catalog {
                 target.system = Some(match target.system {
@@ -1960,6 +1971,8 @@ impl gpui::Render for ChatView {
             .flex_none()
             .gap_2()
             .children(self.password_form(&theme, cx))
+            .children(self.context_chip(&theme, cx))
+            .children(self.danger_line(&theme, cx))
             // A long list scrolls instead of pushing the composer off screen.
             .children(menu.map(|menu| {
                 div()
@@ -2236,6 +2249,7 @@ impl gpui::Render for ChatView {
             .flex()
             .size_full()
             .text_color(theme.fg)
+            .on_action(cx.listener(Self::toggle_bar))
             .children(listed.then(|| self.history_list(&theme, cx)))
             .child(body.bg(theme.field).min_w_0())
             .children(self.side_panel(&theme, cx))
@@ -3668,6 +3682,24 @@ mod ui_tests {
         click(cx, "term-quote");
         assert!(draft(&view, cx).contains("$ echo from-model\n"));
 
+        // Full auto runs it unasked, says so above the box, and turns off.
+        let ran = session.reports().len();
+        answered(&view, cx);
+        view.update(cx, |v, _| {
+            v.enabled.approval = crate::tools::Approval::Full;
+        });
+        set_msgs(&view, ask("f", r#"{"command":"echo full"}"#), cx);
+        view.update(cx, |v, cx| {
+            v.advance(cx);
+            cx.notify();
+        });
+        settle(cx, |_| session.reports().len() == ran + 1);
+        click(cx, "full-auto-off");
+        assert!(!shown(cx, "full-auto"));
+        assert!(view.read_with(cx, |v, _| {
+            v.enabled.approval == crate::tools::Approval::Ask
+        }));
+
         // Always allow covers that exact command there, and no other.
         let ran = session.reports().len();
         answered(&view, cx);
@@ -3682,6 +3714,182 @@ mod ui_tests {
         set_msgs(&view, ask("e", r#"{"command":"echo kept"}"#), cx);
         view.update(cx, |v, cx| v.advance(cx));
         settle(cx, |_| session.reports().len() == ran + 2);
+
+        // The last commands go with the next message until left out.
+        let told = view.read_with(cx, |v, _| v.terminal_context()).unwrap();
+        assert!(told.contains("$ echo kept\n"), "{told}");
+        assert!(told.contains("on this computer"), "{told}");
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        click(cx, "terminal-context-off");
+        assert!(view.read_with(cx, |v, _| v.terminal_context().is_none()));
+        assert!(!shown(cx, "terminal-context"));
+
+        // The bar: Cmd-I goes there, the history offers, Tab takes, Enter runs.
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.simulate_keystrokes(BAR_KEY);
+        let bar = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |v, cx| {
+                let input = v.terminals.bar.input.read(cx);
+                (input.content().to_string(), input.ghost().to_string())
+            })
+        };
+        let ran = session.reports().len();
+        cx.simulate_input("echo k");
+        cx.run_until_parked();
+        assert_eq!(bar(cx), ("echo k".into(), "ept".into()));
+        // Away from the end, Right moves the cursor and takes nothing.
+        cx.simulate_keystrokes("left right");
+        assert_eq!(bar(cx).0, "echo k");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(bar(cx).0, "echo kept");
+        cx.simulate_keystrokes("enter");
+        settle(cx, |_| session.reports().len() == ran + 1);
+        assert_eq!(bar(cx).0, "");
+        cx.simulate_keystrokes("up up down");
+        assert_eq!(bar(cx).0, "echo kept");
+        cx.simulate_keystrokes("down");
+        assert_eq!(bar(cx).0, "");
+        cx.simulate_input("echo k");
+        cx.simulate_keystrokes("right");
+        assert_eq!(bar(cx).0, "echo kept");
+        // In the bar the same key turns to asking, where nothing is offered.
+        cx.simulate_keystrokes(BAR_KEY);
+        assert!(view.read_with(cx, |v, _| v.terminals.bar.ask));
+        cx.run_until_parked();
+        assert_eq!(bar(cx).1, "");
+        let asked = view.read_with(cx, |v, _| v.state.msgs.len());
+        cx.simulate_keystrokes("enter");
+        settle(cx, |cx| {
+            view.read_with(cx, |v, _| v.state.msgs.len() > asked && !v.sending)
+        });
+        assert_eq!(bar(cx).0, "");
+        click(cx, "bar-mode");
+        assert!(!view.read_with(cx, |v, _| v.terminals.bar.ask));
+        cx.simulate_keystrokes("escape");
+
+        // The model offers what to run next, and helps when a command fails.
+        sandbox.serve(|_| {
+            let data = r#"data: {"choices":[{"delta":{"content":"df -h"}}]}"#;
+            (200, format!("{data}\n\ndata: [DONE]\n\n"))
+        });
+        settle(cx, |cx| {
+            view.read_with(cx, |v, _| !v.sending && !v.state.busy)
+        });
+        let tick = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+        };
+        session.run("false").unwrap();
+        settle(cx, |cx| {
+            tick(cx);
+            bar(cx).1 == "df -h"
+        });
+        let said = view.read_with(cx, |v, _| v.state.msgs.len());
+        click(cx, "bar-fix");
+        settle(cx, |cx| {
+            view.read_with(cx, |v, _| {
+                v.state.msgs.len() > said && !v.sending && !v.state.busy
+            })
+        });
+        let asked = view.read_with(cx, |v, _| v.state.msgs[said].content.clone());
+        assert!(
+            asked.contains("`false` failed with exit status 1. Fix it."),
+            "{asked}"
+        );
+        click(cx, "bar-explain");
+        settle(cx, |cx| {
+            view.read_with(cx, |v, _| !v.sending && !v.state.busy)
+        });
+        // It does not think about it: there is no one to read that.
+        let asked = sandbox.requests();
+        let next = asked.iter().find(|r| r.contains("single shell command"));
+        let next = next.expect("the next command was asked for");
+        assert!(
+            next.contains(r#""reasoning_effort": "none""#)
+                || next.contains(r#""reasoning_effort":"none""#),
+            "{next}"
+        );
+
+        // No suggestion is asked for while something else is going on.
+        let guess = |cx: &mut VisualTestContext| {
+            let before = sandbox.requests().len();
+            view.update(cx, |v, cx| {
+                v.terminals.bar.seen = u64::MAX;
+                v.guess_next(cx);
+            });
+            cx.run_until_parked();
+            sandbox.requests().len() > before
+        };
+        assert!(guess(cx), "asked when free");
+        // Nothing has ended since: the guess stays.
+        view.update(cx, |v, cx| {
+            v.terminals.bar.guess = Some("kept".into());
+            v.guess_next(cx);
+            assert_eq!(v.terminals.bar.guess.as_deref(), Some("kept"));
+        });
+        let set = |cx: &mut VisualTestContext, how: fn(&mut ChatView, bool)| {
+            view.update(cx, |v, _| how(v, true));
+            assert!(!guess(cx));
+            view.update(cx, |v, _| how(v, false));
+        };
+        set(cx, |v, on| v.sending = on);
+        set(cx, |v, on| v.state.busy = on);
+        set(cx, |v, on| v.terminals.bar.ask = on);
+        let calls = view.read_with(cx, |v, _| v.state.msgs.clone());
+        set_msgs(&view, ask("r", "{}"), cx);
+        view.update(cx, |v, _| v.state.msgs[1].calls[0].running = true);
+        assert!(!guess(cx));
+        set_msgs(&view, calls, cx);
+        view.update(cx, |v, cx| {
+            let input = v.terminals.bar.input.clone();
+            input.update(cx, |input, cx| input.set_content("ty", cx));
+        });
+        assert!(!guess(cx));
+
+        // While the model answers, a question stays where it was typed.
+        let said = view.read_with(cx, |v, _| v.state.msgs.len());
+        for how in [
+            (|v, on| v.sending = on) as fn(&mut ChatView, bool),
+            |v, on| v.state.busy = on,
+        ] {
+            view.update(cx, |v, cx| {
+                v.terminals.bar.ask = true;
+                how(v, true);
+                v.ask_about("why".into(), cx);
+                let input = v.terminals.bar.input.clone();
+                input.update(cx, |_, cx| cx.emit(TextInputEvent::Submit));
+            });
+            cx.run_until_parked();
+            assert_eq!(bar(cx).0, "ty");
+            assert_ne!(draft(&view, cx), "why");
+            view.update(cx, |v, _| {
+                how(v, false);
+                v.terminals.bar.ask = false;
+            });
+        }
+        assert_eq!(view.read_with(cx, |v, _| v.state.msgs.len()), said);
+
+        // The shell's own history is read.
+        view.update(cx, |v, cx| {
+            v.terminals.bar.remote = None;
+            v.read_history(cx);
+        });
+        settle(cx, |cx| {
+            view.read_with(cx, |v, _| v.terminals.bar.remote.is_some())
+        });
+
+        click(cx, "bar-guess");
+        assert!(!view.read_with(cx, |v, _| v.terminals.bar.guessing));
+        assert!(!guess(cx));
+        assert_eq!(bar(cx).1, "");
+        view.update(cx, |v, cx| {
+            v.reset_bar(cx);
+            assert!(v.terminals.bar.input.read(cx).content().is_empty());
+            assert!(v.terminals.bar.remote.is_none());
+        });
 
         // A password question gets a form of its own.
         assert!(!shown(cx, "password-form"));
@@ -3723,6 +3931,99 @@ mod ui_tests {
         let result = view.read_with(cx, |v, _| v.state.msgs[1].calls[0].result.clone());
         assert!(result.unwrap().contains("refused"));
         assert!(view.read_with(cx, |v, _| v.session.is_none()));
+    }
+
+    #[gpui::test]
+    fn the_command_bar_does_nothing_where_it_should_not(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        click(cx, "chat-panel");
+        click(cx, "panel-terminal");
+        // Tab and the arrows are the bar's: elsewhere they send nothing.
+        click(cx, "input-Ask anything…");
+        type_in(&view, "draft", cx);
+        cx.simulate_keystrokes("tab up down");
+        assert_eq!(draft(&view, cx), "draft");
+        assert!(view.read_with(cx, |v, _| v.state.msgs.is_empty() && !v.sending));
+        // No terminal: the key and the bar's events come to nothing.
+        view.update_in(cx, |v, window, cx| {
+            v.toggle_bar(&ToggleBar, window, cx);
+            v.leave_bar(&LeaveBar, window, cx);
+        });
+        view.update(cx, |v, cx| {
+            let input = v.terminals.bar.input.clone();
+            input.update(cx, |_, cx| {
+                cx.emit(TextInputEvent::Submit);
+                cx.emit(TextInputEvent::Older);
+            });
+            v.guess_next(cx);
+        });
+        cx.run_until_parked();
+
+        click(cx, "term-local");
+        settle(cx, |cx| view.read_with(cx, |v, _| v.session.is_some()));
+        let session = view.read_with(cx, |v, _| v.session.clone()).unwrap();
+        let tick = |cx: &mut VisualTestContext| {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+        };
+        let type_and_enter = |line: &'static str, cx: &mut VisualTestContext| {
+            view.update(cx, |v, cx| {
+                let input = v.terminals.bar.input.clone();
+                input.update(cx, |input, cx| {
+                    input.set_content(line, cx);
+                    cx.emit(TextInputEvent::Submit);
+                });
+            });
+            cx.run_until_parked();
+        };
+        // A running command reads what the bar sends.
+        let number = session.run("read x; echo got $x").unwrap();
+        type_and_enter("hi", cx);
+        let report = session.wait(number, std::time::Duration::from_secs(10));
+        assert!(report.output.contains("got hi"), "{}", report.output);
+
+        // Nothing is asked while a reply is on its way, and no empty question.
+        view.update(cx, |v, cx| v.switch_bar(cx));
+        type_and_enter("  ", cx);
+        view.update(cx, |v, cx| {
+            v.sending = true;
+            v.ask_about("why".into(), cx);
+            v.sending = false;
+            v.switch_bar(cx);
+        });
+        assert!(view.read_with(cx, |v, _| v.state.msgs.is_empty()));
+
+        // A guess or a history that comes back late is for nobody.
+        view.update(cx, |v, cx| {
+            let input = v.terminals.bar.input.clone();
+            input.update(cx, |input, cx| input.set_content("", cx));
+            v.terminals.bar.seen = u64::MAX;
+            v.guess_next(cx);
+            v.terminals.bar.remote = None;
+            v.terminals.bar.reading = false;
+            v.read_history(cx);
+            v.session = None;
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |v, _| v.terminals.bar.guess.is_none()));
+        view.update(cx, |v, cx| {
+            v.session = Some(session.clone());
+            // With no way to the model there is no guess to ask for.
+            v.cmds = Err("unset".into());
+            v.terminals.bar.seen = u64::MAX;
+            v.guess_next(cx);
+        });
+
+        // A terminal that ended says why the line did not run.
+        session.close();
+        settle(cx, |cx| {
+            tick(cx);
+            session.closed()
+        });
+        type_and_enter("ls", cx);
+        assert!(view.read_with(cx, |v, _| v.terminal_error.is_some()));
     }
 
     #[gpui::test]

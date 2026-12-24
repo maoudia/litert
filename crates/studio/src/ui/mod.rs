@@ -576,6 +576,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("home", FirstTab, None),
         KeyBinding::new("end", LastTab, None),
         KeyBinding::new("enter", text_input::Send, Some("TextInput")),
+        KeyBinding::new("tab", text_input::Complete, Some("TextInput")),
+        KeyBinding::new("up", text_input::Older, Some("TextInput")),
+        KeyBinding::new("down", text_input::Newer, Some("TextInput")),
+        // Ctrl-I is Tab to a shell, so it takes Shift as well off macOS.
+        KeyBinding::new(chat::BAR_KEY, chat::ToggleBar, None),
+        KeyBinding::new("escape", chat::LeaveBar, Some("CommandBar")),
         KeyBinding::new("shift-enter", text_input::InsertNewline, Some("TextInput")),
         KeyBinding::new("backspace", text_input::Backspace, Some("TextInput")),
         KeyBinding::new("delete", text_input::Delete, Some("TextInput")),

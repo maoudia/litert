@@ -27,18 +27,26 @@ pub enum Approval {
     Ask,
     /// Reading files and read-only MCP tools run by themselves.
     Reads,
-    /// Everything runs.
+    /// Everything runs, but terminal commands still wait.
     Auto,
+    /// Dangerous: nothing waits, commands on the terminal's machine included.
+    Full,
 }
 
 impl Approval {
-    pub const EACH: [Approval; 3] = [Approval::Ask, Approval::Reads, Approval::Auto];
+    pub const EACH: [Approval; 4] = [
+        Approval::Ask,
+        Approval::Reads,
+        Approval::Auto,
+        Approval::Full,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Approval::Ask => "Ask",
             Approval::Reads => "Auto read",
             Approval::Auto => "Auto",
+            Approval::Full => "Full auto",
         }
     }
 
@@ -51,7 +59,12 @@ impl Approval {
             }
             Approval::Auto => {
                 "Everything runs without asking, including commands that delete or send data. \
-                 Back to Ask when the app restarts."
+                 Commands typed into the terminal still ask. Back to Ask when the app restarts."
+            }
+            Approval::Full => {
+                "DANGEROUS: nothing asks, not even commands in your terminal or on your server. \
+                 A web page or command output can trick the model into deleting or sending \
+                 data. Back to Ask when the app restarts."
             }
         }
     }
@@ -85,7 +98,7 @@ impl Enabled {
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         // Running everything unasked is chosen afresh each time.
-        if enabled.approval == Approval::Auto {
+        if matches!(enabled.approval, Approval::Auto | Approval::Full) {
             enabled.approval = Approval::Ask;
         }
         enabled
@@ -216,13 +229,13 @@ pub fn runs_unasked(call: &ToolCall, enabled: &Enabled, read_only: bool) -> bool
     match call.name.as_str() {
         "load_skill" => !enabled.skills.is_empty(),
         "web_search" => enabled.search,
-        // A shell on a real machine: no level lets it run unasked, only
-        // "Always allow" for that exact command there.
-        "terminal_run" => false,
+        // A shell on a real machine: only the dangerous level lets it run
+        // unasked, else "Always allow" for that exact command there.
+        "terminal_run" => enabled.approval == Approval::Full,
         _ => match enabled.approval {
             Approval::Ask => false,
             Approval::Reads => read_only,
-            Approval::Auto => true,
+            Approval::Auto | Approval::Full => true,
         },
     }
 }
@@ -545,9 +558,12 @@ mod tests {
         assert!(!runs("web_fetch", Approval::Reads, false));
         assert!(!runs("run_command", Approval::Reads, false));
         assert!(runs("run_command", Approval::Auto, false));
+        assert!(runs("run_command", Approval::Full, false));
+        assert!(!runs("terminal_run", Approval::Auto, true));
+        assert!(runs("terminal_run", Approval::Full, false));
         assert_eq!(
             Approval::EACH.map(Approval::label),
-            ["Ask", "Auto read", "Auto"]
+            ["Ask", "Auto read", "Auto", "Full auto"]
         );
         assert!(Approval::EACH.iter().all(|a| !a.explain().is_empty()));
     }
@@ -557,6 +573,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for (saved, loaded) in [
             (Approval::Auto, Approval::Ask),
+            (Approval::Full, Approval::Ask),
             (Approval::Reads, Approval::Reads),
         ] {
             let enabled = Enabled {
