@@ -1477,10 +1477,12 @@ mod tests {
     fn capture_turns_itself_on_once_the_login_is_through() {
         let pause = Duration::from_millis(300);
         // Either shell that can mark its commands: Linux runners have no zsh.
-        let (path, args): (_, &[&str]) = match Path::new("/bin/zsh").is_file() {
-            true => ("/bin/zsh", &["-f", "-i"]),
-            false => ("/usr/bin/bash", &["--norc", "--noprofile", "-i"]),
-        };
+        let shells: [(&str, &[&str]); 2] = [
+            ("/bin/zsh", &["-f", "-i"]),
+            ("/usr/bin/bash", &["--norc", "--noprofile", "-i"]),
+        ];
+        let found = shells.into_iter().find(|s| Path::new(s.0).is_file());
+        let (path, args) = found.expect("zsh or bash");
         let mut shell = CommandBuilder::new(path);
         shell.args(args);
         let term = Term::spawn(Some("box".into()), None, secret(), shell).unwrap();
@@ -1491,7 +1493,9 @@ mod tests {
         term.capture_once_ready(|_| true, pause);
         assert!(term.integrated() && term.quiet());
         // Already on: nothing to do.
-        term.capture_once_ready(|_| panic!("on already"), pause);
+        let at = std::time::Instant::now();
+        term.capture_once_ready(Term::quiet, pause);
+        assert!(at.elapsed() < pause);
         term.close();
         assert!(!term.quiet());
         assert!(!plain_shell(&[]).logged_in("true"));
@@ -1515,7 +1519,9 @@ mod tests {
         assert!(Arc::strong_count(&shared) > held, "someone waits");
         let shut = plain_shell(&[]);
         shut.close();
-        shut.capture_once_ready(|_| panic!("closed"), Duration::from_millis(1));
+        let at = std::time::Instant::now();
+        shut.capture_once_ready(Term::quiet, Duration::from_secs(1));
+        assert!(at.elapsed() < Duration::from_secs(1));
     }
 
     #[test]

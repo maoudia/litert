@@ -3808,8 +3808,8 @@ mod ui_tests {
         let next = asked.iter().find(|r| r.contains("single shell command"));
         let next = next.expect("the next command was asked for");
         assert!(
-            next.contains(r#""reasoning_effort": "none""#)
-                || next.contains(r#""reasoning_effort":"none""#),
+            next.replace(' ', "")
+                .contains(r#""reasoning_effort":"none""#),
             "{next}"
         );
 
@@ -4474,6 +4474,8 @@ mod ui_tests {
         click(cx, "chat-add");
         click(cx, "chat-tools");
         click(cx, "tool-shell");
+        // The dangerous level is drawn as such before it is stepped back from.
+        click(cx, "approval-Full auto");
         click(cx, "approval-Auto");
         click(cx, "menu-close");
         type_in(&view, "loop", cx);
@@ -4774,6 +4776,11 @@ mod ui_tests {
         view.update(cx, |v, cx| v.connect_terminal(None, cx));
         settle(cx, |cx| view.read_with(cx, |v, _| v.session.is_some()));
         let session = view.read_with(cx, |v, _| v.session.clone()).unwrap();
+        // A loaded machine can outlast the first setup; ask again, as the
+        // button does, or what is typed below is never reported.
+        settle(cx, |_| {
+            session.integrated() || session.integrate(false).is_ok()
+        });
         assert!(result(cx, "nonsense").contains("not JSON"));
         assert!(result(cx, "{}").contains("missing"));
 
