@@ -1098,7 +1098,7 @@ mod ui_tests {
         view.update(cx, |v, cx| {
             v.files = vec![CatalogFile {
                 repo: "o/embeddinggemma".into(),
-                file: "e_coreai_4k.litertlm".into(),
+                file: "e_4k.litertlm".into(),
                 size: 1,
                 downloads: 1,
             }];

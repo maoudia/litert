@@ -3979,7 +3979,15 @@ mod ui_tests {
             cx.run_until_parked();
         };
         // A running command reads what the bar sends.
-        let number = session.run("read x; echo got $x").unwrap();
+        let number = session
+            .run("printf 'rea%s\\n' dy; read x; echo got $x")
+            .unwrap();
+        // Typed before the shell hands the terminal over, Enter is lost on Linux.
+        settle(cx, |_| {
+            session
+                .with_screen(vt100::Screen::contents)
+                .contains("ready")
+        });
         type_and_enter("hi", cx);
         let report = session.wait(number, std::time::Duration::from_secs(10));
         assert!(report.output.contains("got hi"), "{}", report.output);

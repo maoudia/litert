@@ -1477,9 +1477,14 @@ mod tests {
     #[test]
     fn capture_turns_itself_on_once_the_login_is_through() {
         let pause = Duration::from_millis(300);
-        let mut bash = CommandBuilder::new("/bin/zsh");
-        bash.args(["-f", "-i"]);
-        let term = Term::spawn(Some("box".into()), None, secret(), bash).unwrap();
+        // Either shell that can mark its commands: Linux runners have no zsh.
+        let (path, args): (_, &[&str]) = match Path::new("/bin/zsh").is_file() {
+            true => ("/bin/zsh", &["-f", "-i"]),
+            false => ("/usr/bin/bash", &["--norc", "--noprofile", "-i"]),
+        };
+        let mut shell = CommandBuilder::new(path);
+        shell.args(args);
+        let term = Term::spawn(Some("box".into()), None, secret(), shell).unwrap();
         // No shared connection, so no login to see.
         assert!(!term.logged_in("ssh"));
         term.capture_once_ready(|_| false, Duration::from_millis(1));
