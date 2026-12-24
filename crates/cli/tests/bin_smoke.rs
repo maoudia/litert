@@ -46,3 +46,18 @@ fn binary_hands_the_chosen_model_folder_to_litert_lm() {
         .expect("run binary");
     assert_eq!(std::fs::read_to_string(&seen).unwrap().trim(), "/elsewhere");
 }
+
+/// The same override on every platform: the test above needs a shell script.
+#[test]
+fn binary_starts_with_a_chosen_model_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = "models_dir = \"/elsewhere\"\n";
+    std::fs::write(dir.path().join("config.toml"), config).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_lmkit"))
+        .args(["--version"])
+        .env("LMKIT_STATE_DIR", dir.path())
+        .env_remove("LITERT_LM_DIR")
+        .output()
+        .expect("run binary");
+    assert!(out.status.success());
+}
