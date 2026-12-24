@@ -4776,11 +4776,14 @@ mod ui_tests {
         view.update(cx, |v, cx| v.connect_terminal(None, cx));
         settle(cx, |cx| view.read_with(cx, |v, _| v.session.is_some()));
         let session = view.read_with(cx, |v, _| v.session.clone()).unwrap();
-        // A loaded machine can outlast the first setup; ask again, as the
-        // button does, or what is typed below is never reported.
-        settle(cx, |_| {
-            session.integrated() || session.integrate(false).is_ok()
-        });
+        // The login shell is the machine's: macOS's bash 3.2 cannot mark
+        // commands, so go on in a shell that can.
+        let shell = ["/bin/zsh -f -i", "/usr/bin/bash --norc --noprofile -i"]
+            .into_iter()
+            .find(|s| std::path::Path::new(s.split(' ').next().unwrap()).is_file())
+            .expect("zsh or bash");
+        session.send(format!("exec {shell}\r").as_bytes());
+        settle(cx, |_| session.integrate(false).is_ok());
         assert!(result(cx, "nonsense").contains("not JSON"));
         assert!(result(cx, "{}").contains("missing"));
 
