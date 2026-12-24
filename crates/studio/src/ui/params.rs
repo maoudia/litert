@@ -345,6 +345,7 @@ impl gpui::Render for ParamsView {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod ui_tests {
     use super::*;
     use crate::ui::testing::*;

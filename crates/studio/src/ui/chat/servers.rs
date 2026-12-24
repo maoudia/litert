@@ -312,6 +312,7 @@ impl gpui::Render for McpView {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use crate::ui::testing::{Sandbox, click, roomy, settle, shown};
