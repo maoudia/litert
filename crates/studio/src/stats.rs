@@ -40,7 +40,7 @@ impl Record {
     pub fn prefill_tps(&self) -> Option<f64> {
         let tokens = self.prompt_tokens.saturating_sub(self.cached_tokens);
         (self.reasoning_tokens == 0 && self.first_token_ms > 0 && tokens > 0)
-            .then(|| tokens as f64 * 1000. / self.first_token_ms as f64)
+            .then_some(tokens as f64 * 1000. / self.first_token_ms as f64)
     }
 
     pub fn decode_tps(&self) -> Option<f64> {
@@ -53,7 +53,7 @@ impl Record {
                 self.total_ms.saturating_sub(self.first_token_ms),
             )
         };
-        (ms > 0 && tokens > 0).then(|| tokens as f64 * 1000. / ms as f64)
+        (ms > 0 && tokens > 0).then_some(tokens as f64 * 1000. / ms as f64)
     }
 
     /// `NPU · prefill 41 tok/s · decode 62 tok/s · first token 0.7 s`.
@@ -135,7 +135,7 @@ pub fn summarize<'a>(records: impl IntoIterator<Item = &'a Record>) -> Summary {
     }
     s.first_token_ms = waited_ms.checked_div(s.requests);
     s.generation_tps = (generation_ms > 0 && generated > 0)
-        .then(|| generated as f64 * 1000. / generation_ms as f64);
+        .then_some(generated as f64 * 1000. / generation_ms as f64);
     s
 }
 
