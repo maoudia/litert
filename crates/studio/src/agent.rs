@@ -23,27 +23,24 @@ pub struct Watch {
 impl Watch {
     /// A new run starts from nothing.
     pub fn reset(&self) {
-        self.steps.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.steps.lock().unwrap().clear();
         self.stop.store(false, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn log(&self, step: String) {
-        self.steps
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(step);
+        self.steps.lock().unwrap().push(step);
     }
 
     /// The latest `n` steps, oldest first.
     pub fn last(&self, n: usize) -> Vec<String> {
-        let steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+        let steps = self.steps.lock().unwrap();
         steps[steps.len().saturating_sub(n)..].to_vec()
     }
 
     /// Wait for the user to allow `call`; a stop counts as no.
     fn ask(&self, call: &ToolCall) -> bool {
         let (tx, rx) = std::sync::mpsc::channel();
-        *self.asking.lock().unwrap_or_else(|e| e.into_inner()) = Some((call.clone(), tx));
+        *self.asking.lock().unwrap() = Some((call.clone(), tx));
         let said = loop {
             match rx.recv_timeout(std::time::Duration::from_millis(200)) {
                 Ok(yes) => break yes,
@@ -51,7 +48,7 @@ impl Watch {
                 Err(_) => break false,
             }
         };
-        self.asking.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.asking.lock().unwrap().take();
         said
     }
 
@@ -66,13 +63,13 @@ impl Watch {
 
     /// The call waiting for an answer.
     pub fn pending(&self) -> Option<ToolCall> {
-        let asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
+        let asking = self.asking.lock().unwrap();
         asking.as_ref().map(|(call, _)| call.clone())
     }
 
     /// The user's answer to [`Watch::pending`].
     pub fn answer(&self, yes: bool) {
-        let asking = self.asking.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let asking = self.asking.lock().unwrap().take();
         if let Some((_, tx)) = asking {
             let _ = tx.send(yes);
         }
@@ -107,8 +104,8 @@ them, then reply with the facts found and nothing else.";
 
 /// Run `task` to the end and give back its answer.
 pub fn run(config: &Config, context: &Context, task: &str) -> Result<String, String> {
-    // No helper starts another, and a call that needs asking is refused: the
-    // card that can ask comes later.
+    // No helper starts another, and a call that needs asking waits for the
+    // user's answer on the card.
     let mut enabled = context.enabled.clone();
     enabled.agents = false;
     let inner = Context {
@@ -119,7 +116,8 @@ pub fn run(config: &Config, context: &Context, task: &str) -> Result<String, Str
     let window = config.window as usize * CHARS_PER_TOKEN;
     let mut history = vec![message(Role::User, task)];
     let mut early = false;
-    for round in 0.. {
+    let mut round = 0;
+    loop {
         if config.watch.stopped() {
             return Err("stopped by the user".into());
         }
@@ -186,8 +184,8 @@ pub fn run(config: &Config, context: &Context, task: &str) -> Result<String, Str
                 ..message(Role::Tool, &result)
             });
         }
+        round += 1;
     }
-    unreachable!("the last round always returns")
 }
 
 fn message(role: Role, content: &str) -> HistoryMsg {
@@ -351,6 +349,22 @@ mod tests {
         }
         watch.stop();
         assert!(!asked.join().unwrap());
+        // Nobody asked: an answer goes nowhere.
+        watch.answer(true);
+    }
+
+    #[test]
+    fn a_failing_tool_is_told_to_the_helper_and_a_dead_server_ends_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        // The file asked for is not there.
+        let (port, seen) = serve(vec![ASKS_FOR_A_FILE, ANSWERS]);
+        let context = context(dir.path(), tools::Approval::Auto);
+        run(&config(port, 8192), &context, "read it").unwrap();
+        assert!(seen.lock().unwrap()[1].contains("Error:"));
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        assert!(run(&config(port, 8192), &context, "x").is_err());
     }
 
     #[test]

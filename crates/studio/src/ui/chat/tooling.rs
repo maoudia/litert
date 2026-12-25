@@ -332,17 +332,17 @@ impl ChatView {
             self.helper.reset();
             // The card follows the helper's steps while it works.
             cx.spawn(async move |this, cx| {
-                loop {
+                let mut on = true;
+                while on {
                     cx.background_executor()
                         .timer(std::time::Duration::from_millis(300))
                         .await;
-                    let on = this.update(cx, |view, cx| {
-                        cx.notify();
-                        view.running()
-                    });
-                    if !on.unwrap_or(false) {
-                        break;
-                    }
+                    on = this
+                        .update(cx, |view, cx| {
+                            cx.notify();
+                            view.running()
+                        })
+                        .unwrap_or(false);
                 }
             })
             .detach();
