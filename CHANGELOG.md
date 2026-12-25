@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0](https://github.com/maoudia/litertlm-tools/compare/v0.6.0...v0.7.0) (2026-12-25)
+
+
+### Features
+
+* **studio:** call a skill from the composer with /name ([#31](https://github.com/maoudia/litertlm-tools/issues/31)) ([ff212a9](https://github.com/maoudia/litertlm-tools/commit/ff212a9c52524c6bf9ac86796e872d6ad77f38aa))
+* **studio:** get a model from any Hugging Face repo by name ([#29](https://github.com/maoudia/litertlm-tools/issues/29)) ([9e0efc1](https://github.com/maoudia/litertlm-tools/commit/9e0efc1a281e87a9305ee69b91b43d4342fec351))
+
+
+### Bug Fixes
+
+* open bare web addresses and show the model's reasoning ([#30](https://github.com/maoudia/litertlm-tools/issues/30)) ([562c8b2](https://github.com/maoudia/litertlm-tools/commit/562c8b2500693f340870ab858b4d30a80253eb05))
+
 ## [0.6.0](https://github.com/maoudia/litertlm-tools/compare/v0.5.0...v0.6.0) (2026-12-25)
 
 
