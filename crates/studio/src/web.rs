@@ -222,15 +222,34 @@ fn search_at(duckduckgo: &str, searxng: &str, query: &str) -> Result<String, Str
 
 /// The readable text of a web page.
 pub fn fetch(url: &str) -> Result<String, String> {
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("only http and https addresses can be opened".into());
+    Ok(text_of(&get(&address(url)?)?)
+        .chars()
+        .take(PAGE_CHARS)
+        .collect())
+}
+
+/// `url` as a web address; a bare `www.example.com` means https.
+fn address(url: &str) -> Result<String, String> {
+    let url = url.trim();
+    if url.starts_with("http://") || url.starts_with("https://") {
+        Ok(url.to_string())
+    } else if url.contains("://") {
+        Err("only http and https addresses can be opened".into())
+    } else {
+        Ok(format!("https://{url}"))
     }
-    Ok(text_of(&get(url)?).chars().take(PAGE_CHARS).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bare_address_means_https() {
+        assert_eq!(address(" www.a.com/x ").unwrap(), "https://www.a.com/x");
+        assert_eq!(address("http://a.com").unwrap(), "http://a.com");
+        assert!(address("file:///etc/passwd").is_err());
+    }
 
     #[test]
     fn pages_become_plain_text() {

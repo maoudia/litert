@@ -20,21 +20,31 @@ run = [
     "python -m venv .venv",
     ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install --upgrade pip",
     ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install litert-lm",
+    ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python scripts/show_reasoning.py",
 ]
 
 [tasks.setup-apple]
 description = "Apple Neural Engine (CoreAI) backend — macOS"
-run = ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install litert-lm-nightly litert-lm-api-nightly litert-lm-builder-nightly ai-edge-litert-sdk-apple-coreai-nightly"
+run = [
+    ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install litert-lm-nightly litert-lm-api-nightly litert-lm-builder-nightly ai-edge-litert-sdk-apple-coreai-nightly",
+    ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python scripts/show_reasoning.py",
+]
 depends = ["setup"]
 
 [tasks.setup-nvidia]
 description = "NVIDIA TensorRT RTX backend — Linux x86_64 / Windows 11, RTX 30+"
-run = ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install --upgrade litert-lm-nightly ai-edge-litert-sdk-nvidia-nightly"
+run = [
+    ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install --upgrade litert-lm-nightly ai-edge-litert-sdk-nvidia-nightly",
+    ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python scripts/show_reasoning.py",
+]
 depends = ["setup"]
 
 [tasks.setup-intel]
 description = "Intel OpenVINO (NPU) backend — Intel Core Ultra Series 3"
-run = ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install --upgrade litert-lm[intel]"
+run = [
+    ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python -m pip install --upgrade litert-lm[intel]",
+    ".venv/{{ 'Scripts' if os_family() == 'windows' else 'bin' }}/python scripts/show_reasoning.py",
+]
 depends = ["setup"]
 
 [tasks.serve]
