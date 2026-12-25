@@ -154,6 +154,36 @@ fn token_stream_preserves_order_and_utf8() {
 }
 
 #[test]
+fn the_reasoning_of_a_reply_arrives_before_its_end() {
+    let mut server = SseServer::start(Script::Raw(concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n",
+        "data: [DONE]\n",
+    )));
+    let bridge = ChatBridge::new();
+    let (probe, emitter) = collector();
+    let turn = bridge
+        .spawn_turn(emitter, &target(&server), "Hi", &[], Vec::new())
+        .unwrap();
+    let events = wait_for_turn_end(&probe, turn);
+    server.shutdown();
+    assert_eq!(
+        events,
+        vec![
+            ChatEvent::Token {
+                turn,
+                text: "ok".into()
+            },
+            ChatEvent::Thought {
+                turn,
+                text: "hm".into()
+            },
+            ChatEvent::Done { turn },
+        ]
+    );
+}
+
+#[test]
 fn mid_stream_abort_yields_error_after_tokens() {
     let mut server = SseServer::start(Script::AbortAfter(2));
     let bridge = ChatBridge::new();

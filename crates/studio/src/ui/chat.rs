@@ -4457,6 +4457,25 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn a_saved_budget_is_offered_as_a_thinking_level(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let base = sandbox.dir.path().join("cli");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(
+            base.join("config.json"),
+            r#"{"models":{"alpha":{"thinking_budget":64}}}"#,
+        )
+        .unwrap();
+        view.update(cx, |v, _| v.cli_base = Some(base.clone()));
+        cx.update(|_, cx| crate::ui::set_active_model(Some("alpha".into()), &sandbox.state(), cx));
+        click(cx, "chat-think");
+        assert!(shown(cx, "think-Full") && shown(cx, "think-Off"));
+        click(cx, "think-Budget");
+        assert!(view.read_with(cx, |v, _| v.thinking == Thinking::Budget));
+    }
+
+    #[gpui::test]
     fn the_thought_unfolds_under_its_header(cx: &mut TestAppContext) {
         let sandbox = Sandbox::new();
         let (view, cx) = open(&sandbox, cx);
