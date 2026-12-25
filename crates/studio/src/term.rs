@@ -1477,6 +1477,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn only_a_password_prompt_makes_the_wait_longer() {
+        let term = plain_shell(&[]);
+        let number = term.run("read x").unwrap();
+        let started = Instant::now();
+        let report = term.wait_for_user(number, Duration::from_millis(400));
+        assert_eq!(report.status, None);
+        assert!(started.elapsed() < Duration::from_millis(1400));
+        term.send(b"\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn capture_turns_itself_on_once_the_login_is_through() {
         let pause = Duration::from_millis(300);
         // Either shell that can mark its commands: Linux runners have no zsh.

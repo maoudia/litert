@@ -1,0 +1,14 @@
+# What no test can observe. Each line needs its reason.
+
+# Menu bar plumbing: it needs a real status bar, and coverage leaves it out too.
+exclude_globs = ["crates/studio/src/ui/tray.rs"]
+
+exclude_re = [
+    # Helpers of the tests themselves.
+    "tests::",
+    # A headless window cannot tell that its title bar was double-clicked,
+    "replace == with != in <impl gpui::Render for Shell>::render",
+    # nor what was painted after the text.
+    "delete ! in <impl Element for TextElement>::paint",
+    "replace \\+ with - in <impl Element for TextElement>::paint",
+]
