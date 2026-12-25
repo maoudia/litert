@@ -6,7 +6,7 @@ use crate::catalog::{self, CatalogFile, Npu, Sort};
 use crate::engine;
 use crate::ui::Env;
 use crate::ui::models::ModelsView;
-use crate::ui::text_input::TextInput;
+use crate::ui::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{self, Kind};
 use crate::{ImportRequest, ModelCmds, sources};
@@ -45,8 +45,14 @@ pub struct DiscoverView {
 
 impl DiscoverView {
     pub fn new(env: Env, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextInput::new("Search models…", cx));
+        let search = cx.new(|cx| TextInput::new("Search models, or paste owner/name…", cx));
         cx.observe(&search, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&search, |view, _, event, cx| {
+            if matches!(event, TextInputEvent::Submit) {
+                view.look_up(cx);
+            }
+        })
+        .detach();
         Self {
             cmds: env.model_cmds(),
             api: env.catalog_api,
@@ -325,6 +331,42 @@ impl DiscoverView {
         .detach();
     }
 
+    /// The repo the search box names, and whether its files are listed.
+    fn named(&self, cx: &Context<Self>) -> Option<(String, bool)> {
+        let id = catalog::repo_id(self.search.read(cx).content())?;
+        let listed = self.files.iter().any(|f| f.repo.eq_ignore_ascii_case(id));
+        Some((id.to_string(), listed))
+    }
+
+    /// Fetch the repo named in the search box: the scan only reads LiteRT's own.
+    fn look_up(&mut self, cx: &mut Context<Self>) {
+        let Some((id, false)) = self.named(cx) else {
+            return;
+        };
+        self.error = None;
+        let (api, repo) = (self.api.clone(), id.clone());
+        let task = cx.background_spawn(async move { catalog::repo_files(&api, &repo) });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            this.update(cx, |view, cx| {
+                match found {
+                    Ok(files) if files.is_empty() => {
+                        view.error = Some(format!("No .litertlm model in {id}"));
+                    }
+                    // A second Enter may have added them meanwhile.
+                    Ok(files) => {
+                        view.files.retain(|f| !f.repo.eq_ignore_ascii_case(&id));
+                        view.files.extend(files);
+                    }
+                    Err(e) => view.error = Some(e),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn download(&mut self, file: CatalogFile, cx: &mut Context<Self>) {
         if self.downloading.is_some() {
             return;
@@ -410,10 +452,10 @@ impl DiscoverView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let key = format!("{}/{}", file.repo, file.file);
+        // Someone else's repo says whose it is.
         let name = file
             .repo
-            .rsplit('/')
-            .next()
+            .strip_prefix("litert-community/")
             .unwrap_or(&file.repo)
             .to_string();
         let size = size_label(file.size);
@@ -530,13 +572,22 @@ impl gpui::Render for DiscoverView {
                 .into_any_element();
         }
         let needle = self.search.read(cx).content().to_string();
-        let mut matching = catalog::filter(
-            &self.files,
-            &needle,
-            SIZES[self.size].1,
-            self.chat_only,
-            self.vendor,
-        );
+        let named = self.named(cx);
+        // A repo asked for by name shows all it holds, whatever the filters say.
+        let mut matching = match &named {
+            Some((id, true)) => self
+                .files
+                .iter()
+                .filter(|f| f.repo.eq_ignore_ascii_case(id))
+                .collect(),
+            _ => catalog::filter(
+                &self.files,
+                &needle,
+                SIZES[self.size].1,
+                self.chat_only,
+                self.vendor,
+            ),
+        };
         self.sort.apply(&mut matching);
         let matching: Vec<CatalogFile> = matching.into_iter().cloned().collect();
         let count = if self.scanning {
@@ -648,7 +699,26 @@ impl gpui::Render for DiscoverView {
                     .map(|n| div().text_sm().text_color(theme.ok).child(n)),
             )
             .children(installed)
-            .child(widgets::section("LITERT COMMUNITY", count, &theme))
+            .children(named.as_ref().filter(|(_, listed)| !listed).map(|(id, _)| {
+                div().flex().child(widgets::button(
+                    "look-up",
+                    Some("download"),
+                    format!("Look up {id} on Hugging Face"),
+                    Kind::Plain,
+                    false,
+                    &theme,
+                    cx.listener(|this, _: &gpui::ClickEvent, _w, cx| this.look_up(cx)),
+                ))
+            }))
+            .child(widgets::section(
+                if matches!(named, Some((_, true))) {
+                    "HUGGING FACE"
+                } else {
+                    "LITERT COMMUNITY"
+                },
+                count,
+                &theme,
+            ))
             .children(rows)
             .into_any_element()
     }
@@ -742,6 +812,57 @@ mod ui_tests {
 
     use crate::ui::testing::*;
     use std::time::Duration;
+
+    #[gpui::test]
+    fn anyones_repo_is_looked_up_by_name(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        sandbox.serve(|request| {
+            let body = if request.contains("/tree/main") {
+                r#"[{"path":"big_coreai_4k.litertlm","size":3000000000}]"#
+            } else if request.contains("/o/empty") {
+                r#"{"id":"o/empty","siblings":[]}"#
+            } else if request.contains("/o/gone") {
+                return (404, String::new());
+            } else {
+                r#"{"id":"Someone/model","downloads":7,"siblings":[{"rfilename":"big_coreai_4k.litertlm"}]}"#
+            };
+            (200, body.to_string())
+        });
+        let (view, cx) = open(&sandbox, cx);
+        let ask = |text: &str, cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |v, cx| {
+                v.search.update(cx, |i, cx| {
+                    i.set_content(text, cx);
+                    cx.emit(TextInputEvent::Submit);
+                    // An impatient second Enter lists nothing twice.
+                    cx.emit(TextInputEvent::Submit);
+                });
+            });
+            cx.run_until_parked();
+        };
+        // Too big for "Lite", yet shown: it was asked for by name.
+        ask("https://huggingface.co/Someone/model", cx);
+        settle(cx, |cx| shown(cx, "get-0"));
+        assert!(!shown(cx, "look-up") && !shown(cx, "get-1"));
+        for (text, said) in [("o/empty", "No .litertlm model"), ("o/gone", "unreachable")] {
+            ask(text, cx);
+            settle(cx, |cx| {
+                view.read_with(cx, |v, _| {
+                    v.error.as_deref().is_some_and(|e| e.contains(said))
+                })
+            });
+            assert!(shown(cx, "look-up"));
+        }
+        click(cx, "look-up");
+        // Only Enter asks: the box's other keys do nothing here.
+        view.update(cx, |v, cx| {
+            v.search
+                .update(cx, |_, cx| cx.emit(TextInputEvent::Complete));
+        });
+        // Not a repo's name: nothing to look up.
+        ask("just words", cx);
+        assert!(!shown(cx, "look-up"));
+    }
 
     /// One small chat model, one vendor build and one repo that cannot be read.
     fn catalog_answers(request: &str) -> (u16, String) {

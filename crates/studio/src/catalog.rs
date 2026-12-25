@@ -311,6 +311,31 @@ pub fn repos_from(api: &str) -> Result<Vec<Repo>, String> {
     Ok(parse_repos(&get(&url)?))
 }
 
+/// `owner/name` out of what was typed or pasted, when it can name a repo.
+pub fn repo_id(typed: &str) -> Option<&str> {
+    let id = typed
+        .trim()
+        .trim_start_matches("https://huggingface.co/")
+        .trim_end_matches('/');
+    let part = |p: &str| {
+        !p.is_empty()
+            && !p.starts_with('.')
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    let (owner, name) = id.split_once('/')?;
+    (part(owner) && part(name)).then_some(id)
+}
+
+/// The files of one repo, whoever owns it.
+pub fn repo_files(api: &str, id: &str) -> Result<Vec<CatalogFile>, String> {
+    let info = get(&format!("{api}/{id}"))?;
+    match parse_repos(&Value::Array(vec![info])).pop() {
+        Some(repo) => files_from(api, &repo),
+        None => Ok(Vec::new()),
+    }
+}
+
 pub fn files_from(api: &str, repo: &Repo) -> Result<Vec<CatalogFile>, String> {
     let url = format!("{api}/{}/tree/main", repo.id);
     Ok(parse_files(repo, &get(&url)?))
@@ -445,6 +470,17 @@ mod tests {
             .unwrap();
         });
         format!("http://{addr}")
+    }
+
+    #[test]
+    fn only_owner_slash_name_is_a_repo() {
+        assert_eq!(
+            repo_id(" https://huggingface.co/a-b/c_d.e/ "),
+            Some("a-b/c_d.e")
+        );
+        for typed in ["gemma", "a/", "/b", "a/b/c", "a/..", "a/b?x=1", "a b/c"] {
+            assert_eq!(repo_id(typed), None, "{typed}");
+        }
     }
 
     #[test]
