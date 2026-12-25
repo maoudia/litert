@@ -1,4 +1,4 @@
-# lmkit
+# LMKit: on-device LLMs with LiteRT-LM
 
 <p align="center">
   <b>Pipelines</b><br>
@@ -19,9 +19,11 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue?labelColor=1d1d1f&style=flat-square"></a>
 </p>
 
-Start, stop, monitor and chat with the [LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM)
-server from one command — a tiny supervisor and OpenAI-compatible client for
-on-device LLMs like [Gemma 4](https://huggingface.co/litert-community).
+Run open models such as [Gemma 4](https://huggingface.co/litert-community) on
+your own computer, on its GPU, NPU or CPU, with the
+[LiteRT-LM](https://github.com/google-ai-edge/LiteRT-LM) server. `lmkit` is the
+command line; **LMKit Studio** is the native desktop app, with chat, tools,
+helpers, a terminal and model downloads. Both drive the same server.
 
 ```bash
 lmkit model import --from-huggingface-repo litert-community/gemma-4-E2B-it-litert-lm gemma-4-E2B-it.litertlm gemma4-e2b
@@ -42,12 +44,12 @@ lmkit stop                         # terminate it
 - **Model registry management** — import from Hugging Face, list, rename,
   delete; all passed through to `litert-lm` with its raw output.
 - **Desktop app** — LMKit Studio (GPUI, native): serving statistics, chat with
-  tools, web search, MCP servers, skills and a terminal, projects, model
-  library and downloads, harness integrations and logs, over the same core.
-- **Hexagonal core** — `lmkit-core` holds the domain logic (process
-  supervisor, OpenAI client, config, logs) with no CLI/GUI dependencies; the
-  CLI and the studio are thin shells driving one protocol and one
-  `~/.lmkit` state.
+  thinking levels and voice, tools, helpers for big tasks, web search, MCP
+  servers, skills, local and SSH terminals, projects, model downloads, harness
+  integrations and logs.
+- **One shared core** — `lmkit-core` holds the process supervisor, OpenAI
+  client, config and logs, with no CLI or GUI dependencies. The CLI and the
+  studio share it and one `~/.lmkit` state.
 
 ## Platforms
 
@@ -111,18 +113,50 @@ and the same `~/.lmkit` state.
 ## Architecture
 
 ```mermaid
-flowchart LR
-    CLI["lmkit (CLI)"] --> CORE["lmkit-core<br/>supervisor · openai · config · domain · logs"]
-    STUDIO["LMKit Studio<br/>(GPUI desktop shell)"] --> CORE
-    CORE -->|"OpenAI-compatible HTTP"| SERVER["litert-lm server"]
-    CORE -->|"reads / writes"| STATE[("~/.lmkit<br/>server.pid · server.log · config.toml")]
+flowchart TB
+    subgraph front["You"]
+        CLI["lmkit<br/>command line"]
+        STUDIO["LMKit Studio<br/>native desktop app"]
+    end
+    CORE["lmkit-core<br/>supervisor · OpenAI client · config · logs"]
+    subgraph tools["Studio tools, run only when allowed"]
+        SHELL["Files, shell<br/>local and SSH terminals"]
+        EXT["Web search · MCP servers · skills"]
+        HELPER["Helpers<br/>own context window"]
+    end
+    subgraph device["On your machine"]
+        SERVER["litert-lm server<br/>127.0.0.1:9379"]
+        HW["GPU · NPU · CPU"]
+        STATE[("~/.lmkit<br/>config · logs · pid")]
+    end
+    HF["Hugging Face<br/>litert-community"]
+
+    CLI --> CORE
+    STUDIO --> CORE
+    STUDIO --> SHELL
+    STUDIO --> EXT
+    STUDIO --> HELPER
+    HELPER -->|same model| SERVER
+    CORE -->|OpenAI-compatible HTTP| SERVER
+    CORE <--> STATE
+    SERVER --> HW
+    HF -->|model downloads| SERVER
+
+    classDef you fill:#2563eb,stroke:#1e40af,color:#fff
+    classDef core fill:#7c3aed,stroke:#5b21b6,color:#fff
+    classDef tool fill:#ea580c,stroke:#9a3412,color:#fff
+    classDef local fill:#059669,stroke:#065f46,color:#fff
+    classDef cloud fill:#facc15,stroke:#a16207,color:#111
+    class CLI,STUDIO you
+    class CORE core
+    class SHELL,EXT,HELPER tool
+    class SERVER,HW,STATE local
+    class HF cloud
 ```
 
-Both frontends are thin shells over `lmkit-core`: they never touch the
-server or the state files directly. The core owns the process supervisor,
-talks to the server over OpenAI-compatible HTTP, and keeps the shared
-`~/.lmkit` state — so the CLI and the studio always see the same server.
-The crate-by-crate breakdown is in [Repository layout](#repository-layout).
+The CLI and the studio manage the server and its state through `lmkit-core`,
+so both always see the same server. The crates are listed in
+[Repository layout](#repository-layout).
 
 ## LMKit Studio (desktop app)
 
@@ -174,8 +208,8 @@ keeps the command layer over `lmkit-core` and renders:
   The context meter (used / maximum) sits at the top, and marks beside the
   transcript preview each question and jump to it. A reply can be branched into
   a new chat. Voice needs `ffmpeg` and a
-  model that takes audio (Gemma 4 does). The server counts thinking tokens but
-  does not send the thoughts. The first run on NPU is slower while the model
+  model that takes audio (Gemma 4 does). The text shows only if the server sends
+  it; otherwise you see the token count. The first run on NPU is slower while the model
   is prepared, and the app says so while you wait.
 - **Side panel** — how full the context window is and what fills it (the total
   is the server's count, the split an estimate), a live monitor, the model's
@@ -287,8 +321,10 @@ behavior and real bundle builds are owner-verified: first run, walk
 
 ## Packaging & releases
 
-The release workflow is tag-triggered: pushing a `v*` tag (the owner tags,
-e.g. `v0.2.0`) builds everything and attaches it to the GitHub Release:
+Releases are automatic: [release-please](https://github.com/googleapis/release-please)
+reads the Conventional Commits on `main` and opens a release PR; merging it
+tags the version, and the release workflow attaches the builds to the GitHub
+Release:
 
 | Platform | CLI | LMKit Studio |
 |---|---|---|
@@ -383,7 +419,7 @@ mise run test       # cargo test
 mise run coverage   # cargo llvm-cov gate
 ```
 
-CI runs fmt/clippy/test/coverage on macOS, Ubuntu, and Windows; tagging `v*`
+CI runs fmt/clippy/test/coverage on macOS, Ubuntu, and Windows; a release
 publishes the CLI binaries, the LMKit Studio bundles and a Flatpak bundle to
 GitHub Releases — see [Packaging & releases](#packaging--releases).
 
