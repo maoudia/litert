@@ -4183,6 +4183,19 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn the_helpers_switch_offers_the_tool_to_the_model(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        click(cx, "chat-add");
+        click(cx, "chat-tools");
+        click(cx, "tool-agents");
+        assert!(shown(cx, "on:tool-agents"));
+        click(cx, "menu-close");
+        ask(&view, "go", cx);
+        assert!(sandbox.requests().last().unwrap().contains("run_agent"));
+    }
+
+    #[gpui::test]
     fn a_tool_runs_only_once_allowed_and_its_result_goes_back(cx: &mut TestAppContext) {
         let sandbox = Sandbox::new();
         asks_to_run(&sandbox, "echo from-the-tool", false);

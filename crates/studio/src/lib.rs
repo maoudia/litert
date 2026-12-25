@@ -5,6 +5,7 @@
 //! real environment.
 
 pub mod address;
+pub mod agent;
 pub mod attach;
 pub mod catalog;
 pub mod chat;

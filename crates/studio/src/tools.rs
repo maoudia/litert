@@ -80,6 +80,8 @@ pub struct Enabled {
     pub search: bool,
     /// Files and shell.
     pub shell: bool,
+    /// Helpers the model may hand a task to.
+    pub agents: bool,
     /// Skills, by name.
     pub skills: Vec<String>,
     /// MCP servers, by name.
@@ -213,6 +215,16 @@ pub fn builtin(enabled: &Enabled) -> Vec<Value> {
             ]),
         ));
     }
+    if enabled.agents {
+        tools.push(definition(
+            crate::agent::TOOL,
+            "Hand a self-contained task to a helper with a fresh, empty memory. Use it \
+             for work that reads or runs a lot (searching files, several commands) so \
+             this conversation stays short. Describe the task completely: it sees \
+             nothing else. It returns a short answer.",
+            strings(&[("task", "The whole task, with every detail the helper needs")]),
+        ));
+    }
     if !enabled.skills.is_empty() {
         tools.push(definition(
             "load_skill",
@@ -228,6 +240,8 @@ pub fn builtin(enabled: &Enabled) -> Vec<Value> {
 pub fn runs_unasked(call: &ToolCall, enabled: &Enabled, read_only: bool) -> bool {
     match call.name.as_str() {
         "load_skill" => !enabled.skills.is_empty(),
+        // What the helper itself runs is asked about by the same rules.
+        crate::agent::TOOL => enabled.agents,
         "web_search" => enabled.search,
         // A shell on a real machine: only the dangerous level lets it run
         // unasked, else "Always allow" for that exact command there.
@@ -247,6 +261,8 @@ pub struct Context {
     /// Where commands run and relative paths start: the project, else home.
     pub folder: PathBuf,
     pub enabled: Enabled,
+    /// Where a helper asks; none inside a helper.
+    pub agent: Option<crate::agent::Config>,
 }
 
 impl Context {
@@ -313,6 +329,10 @@ impl Context {
                 let content = arg("content")?;
                 std::fs::write(&path, content).map_err(said)?;
                 format!("Wrote {} bytes to {}", content.len(), path.display())
+            }
+            crate::agent::TOOL => {
+                let config = self.agent.as_ref().ok_or("no model to ask")?;
+                crate::agent::run(config, self, arg("task")?)?
             }
             _ => self.skill(arg("name")?)?,
         };
@@ -450,6 +470,7 @@ mod tests {
                 skills: vec!["s".into()],
                 ..Default::default()
             },
+            agent: None,
         }
     }
 
@@ -633,6 +654,7 @@ mod tests {
             home: dir.path().into(),
             folder: dir.path().into(),
             enabled: Enabled::default(),
+            agent: None,
         };
         let refused = none.run(&call("run_command", json!({"command": "true"})));
         assert!(refused.unwrap_err().contains("not switched on"));
@@ -707,6 +729,7 @@ mod tests {
                 search: true,
                 ..Default::default()
             },
+            agent: None,
         };
         let call = |name: &str| {
             context.run(&ToolCall {
