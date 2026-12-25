@@ -281,6 +281,7 @@ impl ChatView {
         let agent = self.cmds.as_ref().ok().and_then(|c| {
             let (host, port) = c.addr().ok()?;
             Some(crate::agent::Config {
+                watch: self.helper.clone(),
                 host,
                 port,
                 model: crate::ui::active_model(cx)?,
@@ -326,6 +327,25 @@ impl ChatView {
             self.run_in_terminal(id.to_string(), call, cx);
             cx.notify();
             return;
+        }
+        if call.name == crate::agent::TOOL {
+            self.helper.reset();
+            // The card follows the helper's steps while it works.
+            cx.spawn(async move |this, cx| {
+                let mut on = true;
+                while on {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(300))
+                        .await;
+                    on = this
+                        .update(cx, |view, cx| {
+                            cx.notify();
+                            view.running()
+                        })
+                        .unwrap_or(false);
+                }
+            })
+            .detach();
         }
         let hub = self.hub.clone();
         let context = self.tool_context(cx);
@@ -454,6 +474,71 @@ impl ChatView {
                                 view.open_call(at, i, cx)
                             })),
                     )
+                    .when(c.running && c.call.name == crate::agent::TOOL, |this| {
+                        this.children(
+                            self.helper.last(6).into_iter().map(|step| {
+                                div().px_2().text_xs().text_color(theme.muted).child(step)
+                            }),
+                        )
+                        .children(self.helper.pending().map(|call| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .bg(theme.bg)
+                                        .font_family("Menlo")
+                                        .text_xs()
+                                        .child(asked(&call.name, &call.arguments)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(widgets::button(
+                                            format!("helper-deny-{at}-{i}"),
+                                            None,
+                                            "Deny",
+                                            Kind::Plain,
+                                            false,
+                                            theme,
+                                            cx.listener(|view, _: &gpui::ClickEvent, _w, cx| {
+                                                view.helper.answer(false);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(widgets::button(
+                                            format!("helper-allow-{at}-{i}"),
+                                            None,
+                                            "Allow once",
+                                            Kind::Primary,
+                                            false,
+                                            theme,
+                                            cx.listener(|view, _: &gpui::ClickEvent, _w, cx| {
+                                                view.helper.answer(true);
+                                                cx.notify();
+                                            }),
+                                        )),
+                                )
+                        }))
+                        .child(div().flex().justify_end().child(widgets::button(
+                            format!("helper-stop-{at}-{i}"),
+                            None,
+                            "Stop",
+                            Kind::Plain,
+                            false,
+                            theme,
+                            cx.listener(|view, _: &gpui::ClickEvent, _w, cx| {
+                                view.helper.stop();
+                                cx.notify();
+                            }),
+                        )))
+                    })
                     // Everything that would run is shown before it is allowed.
                     .when(asking, |this| {
                         this.child(

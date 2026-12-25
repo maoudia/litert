@@ -214,6 +214,8 @@ pub struct ChatView {
     pub params: Option<Entity<crate::ui::params::ParamsView>>,
     /// The reply whose token count is open.
     usage_open: Option<usize>,
+    /// What the running helper is doing.
+    helper: crate::agent::Watch,
     /// Replies whose reasoning is unfolded.
     thought_open: std::collections::HashSet<usize>,
     /// The question whose rail mark is under the pointer.
@@ -320,6 +322,7 @@ impl ChatView {
             voice_model: state_dir.as_deref().and_then(voice::load),
             params: None,
             usage_open: None,
+            helper: Default::default(),
             thought_open: Default::default(),
             rail_hover: None,
             focus_next: false,
@@ -4235,6 +4238,66 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn a_working_helper_shows_its_steps_and_can_be_stopped(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let mut reply = msg(Role::Assistant, "");
+        reply.calls = vec![crate::chat_state::Call {
+            call: lmkit_core::openai::ToolCall {
+                id: "c".into(),
+                name: crate::agent::TOOL.into(),
+                arguments: r#"{"task":"look"}"#.into(),
+            },
+            result: None,
+            running: true,
+        }];
+        set_msgs(&view, vec![msg(Role::User, "go"), reply], cx);
+        view.update(cx, |v, _| v.helper.log("ran read_file".into()));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(shown(cx, "helper-stop-1-0"));
+        click(cx, "helper-stop-1-0");
+        assert!(view.read_with(cx, |v, _| v.helper.stopped()));
+    }
+
+    #[gpui::test]
+    fn a_helper_asks_on_its_card_and_waits_for_the_answer(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let mut reply = msg(Role::Assistant, "");
+        reply.calls = vec![crate::chat_state::Call {
+            call: lmkit_core::openai::ToolCall {
+                id: "c".into(),
+                name: crate::agent::TOOL.into(),
+                arguments: r#"{"task":"look"}"#.into(),
+            },
+            result: None,
+            running: true,
+        }];
+        set_msgs(&view, vec![msg(Role::User, "go"), reply], cx);
+        let watch = view.read_with(cx, |v, _| v.helper.clone());
+        let asked = std::thread::spawn({
+            let watch = watch.clone();
+            move || watch.ask_for_test("run_command")
+        });
+        while watch.pending().is_none() {}
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(shown(cx, "helper-allow-1-0") && shown(cx, "helper-deny-1-0"));
+        click(cx, "helper-allow-1-0");
+        assert!(asked.join().unwrap());
+        let denied = std::thread::spawn({
+            let watch = watch.clone();
+            move || watch.ask_for_test("run_command")
+        });
+        while watch.pending().is_none() {}
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        click(cx, "helper-deny-1-0");
+        assert!(!denied.join().unwrap());
+    }
+
+    #[gpui::test]
     fn the_model_hands_a_task_to_a_helper_and_gets_its_answer_back(cx: &mut TestAppContext) {
         let sandbox = Sandbox::new();
         sandbox.serve(|request| {
@@ -4274,6 +4337,10 @@ mod ui_tests {
         click(cx, "menu-close");
         ask(&view, "go", cx);
         finished(&view, cx);
+        // The card's refresh ends once the helper has.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
         assert_eq!(result_of(&view, 1, cx).as_deref(), Some("found it"));
         assert!(
             view.read_with(cx, |v, _| v.state.msgs.last().unwrap().content
