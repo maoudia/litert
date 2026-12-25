@@ -260,7 +260,7 @@ impl ChatView {
                     .iter()
                     .any(|t| t["function"]["name"] == call.name.as_str())
         };
-        let context = self.tool_context();
+        let context = self.tool_context(cx);
         let free: Vec<String> = reply
             .calls
             .iter()
@@ -277,8 +277,18 @@ impl ChatView {
         }
     }
 
-    fn tool_context(&self) -> tools::Context {
+    fn tool_context(&self, cx: &gpui::App) -> tools::Context {
+        let agent = self.cmds.as_ref().ok().and_then(|c| {
+            let (host, port) = c.addr().ok()?;
+            Some(crate::agent::Config {
+                host,
+                port,
+                model: crate::ui::active_model(cx)?,
+                window: self.saved("max_num_tokens", cx).unwrap_or(4096),
+            })
+        });
         tools::Context {
+            agent,
             home: self.home.clone().unwrap_or_else(|| ".".into()),
             folder: self.folder().unwrap_or_else(|| ".".into()),
             enabled: self.enabled.clone(),
@@ -318,7 +328,7 @@ impl ChatView {
             return;
         }
         let hub = self.hub.clone();
-        let context = self.tool_context();
+        let context = self.tool_context(cx);
         let id = id.to_string();
         let task = cx.background_spawn(async move {
             hub.call(&call.name, &context.enabled.mcp, &call.arguments)
@@ -653,7 +663,22 @@ impl ChatView {
                 view.keep(cx);
             },
         );
-        panel = panel.child(shell).child(
+        let agents = self.switch_row(
+            "tool-agents".into(),
+            (
+                None,
+                "Helpers".into(),
+                "Hand big tasks to a helper with a window of its own".into(),
+            ),
+            self.enabled.agents,
+            theme,
+            cx,
+            |view, cx| {
+                view.enabled.agents = !view.enabled.agents;
+                view.keep(cx);
+            },
+        );
+        panel = panel.child(shell).child(agents).child(
             div()
                 .px_2()
                 .text_xs()
@@ -790,7 +815,7 @@ impl ChatView {
 
     /// The Search, Tools and Skills buttons of the composer.
     pub(super) fn tool_count(&self) -> usize {
-        usize::from(self.enabled.shell) + self.servers_on()
+        usize::from(self.enabled.shell) + usize::from(self.enabled.agents) + self.servers_on()
     }
 
     pub(super) fn search_button(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

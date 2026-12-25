@@ -4235,6 +4235,66 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn the_model_hands_a_task_to_a_helper_and_gets_its_answer_back(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        sandbox.serve(|request| {
+            let request = compact(request);
+            let body = if !request.contains(r#""stream":true"#) {
+                r#"{"data":[{"id":"alpha"}]}"#.to_string()
+            } else if request.contains(&compact("You help another assistant")) {
+                concat!(
+                    r#"data: {"choices":[{"delta":{"content":"found it"}}]}"#,
+                    "\n\ndata: [DONE]\n\n"
+                )
+                .to_string()
+            } else if request.contains(r#""role":"tool""#) {
+                concat!(
+                    r#"data: {"choices":[{"delta":{"content":"All done"}}]}"#,
+                    "\n\ndata: [DONE]\n\n"
+                )
+                .to_string()
+            } else {
+                let call = serde_json::json!({"choices": [{"delta": {"tool_calls": [{
+                    "index": 0,
+                    "id": "c1",
+                    "function": {
+                        "name": "run_agent",
+                        "arguments": r#"{"task":"look around"}"#,
+                    },
+                }]}}]});
+                format!("data: {call}\n\ndata: [DONE]\n\n")
+            };
+            (200, body)
+        });
+        let (view, cx) = open(&sandbox, cx);
+        cx.update(|_, cx| crate::ui::set_active_model(Some("alpha".into()), &sandbox.state(), cx));
+        click(cx, "chat-add");
+        click(cx, "chat-tools");
+        click(cx, "tool-agents");
+        click(cx, "menu-close");
+        ask(&view, "go", cx);
+        finished(&view, cx);
+        assert_eq!(result_of(&view, 1, cx).as_deref(), Some("found it"));
+        assert!(
+            view.read_with(cx, |v, _| v.state.msgs.last().unwrap().content
+                == "All done")
+        );
+    }
+
+    #[gpui::test]
+    fn the_helpers_switch_offers_the_tool_to_the_model(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        click(cx, "chat-add");
+        click(cx, "chat-tools");
+        click(cx, "tool-agents");
+        assert!(shown(cx, "on:tool-agents"));
+        click(cx, "menu-close");
+        ask(&view, "go", cx);
+        assert!(sandbox.requests().last().unwrap().contains("run_agent"));
+    }
+
+    #[gpui::test]
     fn a_tool_runs_only_once_allowed_and_its_result_goes_back(cx: &mut TestAppContext) {
         let sandbox = Sandbox::new();
         asks_to_run(&sandbox, "echo from-the-tool", false);
