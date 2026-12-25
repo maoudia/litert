@@ -3047,10 +3047,11 @@ mod ui_tests {
         // The other tabs, and the way out.
         click(cx, "panel-monitor");
         assert!(shown(cx, "on:panel-monitor") && !shown(cx, "context-Messages"));
-        // The Neural Engine row too: CI's virtual Mac has no engine to read.
+        // The Neural Engine and power rows too: CI's virtual Mac reads neither.
         view.update(cx, |v, cx| {
             v.panel.history.push(crate::ui::system::Readings {
                 npu_busy: Some(true),
+                milliwatts: Some(1500),
                 ..Default::default()
             });
             cx.notify();
