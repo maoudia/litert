@@ -4924,6 +4924,70 @@ mod ui_tests {
 
     #[cfg(unix)]
     #[gpui::test]
+    fn a_failed_command_is_explained_from_its_own_output(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let term = opened(&view, Some("me@box"), cx);
+        let ran = |name: &str, output: &str, status: u8| {
+            term.prints(&format!(
+                "\x1b]777;s3;run;{name}\x07{output}\x1b]777;s3;end;{status};/srv\x07"
+            ));
+        };
+        let redraw = |cx: &mut VisualTestContext| {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+        };
+        ran("ls", "secret-listing\r\n", 0);
+        redraw(cx);
+        assert!(!shown(cx, "term-failed"), "nothing failed");
+
+        let long: String = (0..30).map(|n| format!("line {n}\r\n")).collect();
+        ran("make", &long, 2);
+        redraw(cx);
+        assert!(shown(cx, "term-failed"), "offered under the screen");
+        click(cx, "term-part-commands");
+        assert!(shown(cx, "term-explain-1") && !shown(cx, "term-explain-0"));
+        // A long output opens and closes.
+        assert!(!shown(cx, "term-more-0"), "a short one has nothing more");
+        click(cx, "term-more-1");
+        assert!(shown(cx, "on:term-more-1"));
+        click(cx, "term-more-1");
+        assert!(!shown(cx, "on:term-more-1"));
+
+        click(cx, "term-explain-1");
+        settle(cx, |cx| view.read_with(cx, |v, _| !v.sending));
+        let asked = view.read_with(cx, |v, _| {
+            let user = v.state.msgs.iter().rfind(|m| m.role == Role::User);
+            user.map(|m| m.content.clone()).unwrap()
+        });
+        assert!(
+            asked.contains("on me@box") && asked.contains("exit status 2"),
+            "{asked}"
+        );
+        assert!(
+            asked.contains("$ make\n") && asked.contains("line 29"),
+            "{asked}"
+        );
+        assert!(!asked.contains("secret-listing"), "{asked}");
+        assert!(view.read_with(cx, |v, _| !v.terminals.context_off));
+
+        // From the screen too; a command that then works takes the offer away.
+        ran("false", "", 1);
+        redraw(cx);
+        answered(&view, cx);
+        click(cx, "term-part-screen");
+        click(cx, "term-failed-explain");
+        settle(cx, |cx| view.read_with(cx, |v, _| !v.sending));
+        assert!(view.read_with(cx, |v, _| {
+            v.state.msgs.iter().any(|m| m.content.contains("$ false"))
+        }));
+        ran("true", "", 0);
+        redraw(cx);
+        assert!(!shown(cx, "term-failed"));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
     fn several_terminals_stay_open_and_a_dead_one_reconnects(cx: &mut TestAppContext) {
         let sandbox = Sandbox::new();
         let (view, cx) = open(&sandbox, cx);

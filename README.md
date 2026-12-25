@@ -187,6 +187,10 @@ keeps the command layer over `lmkit-core` and renders:
     output, its exit status and the folder (zsh, or bash 4.4 and newer, local
     or remote). It lasts as long as the shell and writes nothing to the host.
     Your own shell here does it from the start.
+  - **Blocks** — the **Commands** tab has a card per command: copy, add to the
+    message, put back at the prompt, **Show all**. A failed one has
+    **Explain**, also under the screen, which sends the model that command and
+    its output alone.
   - **Files** — browse the machine the terminal was opened on, read a file into
     the message, download, or upload without overwriting. On a host this uses
     the connection you already opened, so nothing is asked twice (not on
