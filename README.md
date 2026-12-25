@@ -240,7 +240,8 @@ SearXNG server set, no icons are fetched.
   (≤ 1 GB) by default, filterable by NPU or GPU vendor, with download
   progress. Tags say whether a file runs on this computer or which device
   it was made for, and which models do not chat; one already installed is not
-  offered again.
+  offered again. Paste any Hugging Face `owner/name` in the search box and
+  press Enter to get a model published outside `litert-community`.
 - **Integrations** — copyable setup for OpenCode, Codex, Aider, goose, Cline,
   Zed, Open WebUI, LangChain, the OpenAI SDKs and curl.
   Claude Code is not supported: `litert-lm` serves no Anthropic API.
