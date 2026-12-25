@@ -223,27 +223,26 @@ mod tests {
         std::thread::spawn(move || {
             let mut replies = replies.into_iter();
             for mut stream in listener.incoming().flatten() {
-                let mut request = Vec::new();
-                let mut chunk = [0; 8192];
-                loop {
-                    let n = stream.read(&mut chunk).unwrap_or(0);
-                    request.extend_from_slice(&chunk[..n]);
-                    let text = String::from_utf8_lossy(&request);
-                    let done = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
-                        let length = head
-                            .to_lowercase()
-                            .lines()
-                            .find_map(|l| l.strip_prefix("content-length:")?.trim().parse().ok())
-                            .unwrap_or(0usize);
-                        body.len() >= length
-                    });
-                    if n == 0 || done {
-                        break;
-                    }
-                }
+                // Headers line by line, then exactly the body they announce:
+                // no dependence on how the bytes were split in transit.
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let length = std::io::BufRead::lines(&mut reader)
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .filter_map(|line| {
+                        line.to_lowercase()
+                            .strip_prefix("content-length:")?
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                    })
+                    .next()
+                    .unwrap_or(0);
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
                 kept.lock()
                     .unwrap()
-                    .push(String::from_utf8_lossy(&request).into_owned());
+                    .push(String::from_utf8_lossy(&body).into_owned());
                 let body = replies.next().unwrap_or("data: [DONE]\n\n");
                 let _ = write!(
                     stream,
