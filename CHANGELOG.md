@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/maoudia/litertlm-tools/compare/v0.4.1...v0.5.0) (2026-12-25)
+
+
+### Features
+
+* **studio:** tools, terminals and SSH, MCP, skills, projects and storage ([#18](https://github.com/maoudia/litertlm-tools/issues/18)) ([0ee823d](https://github.com/maoudia/litertlm-tools/commit/0ee823d3b877f90759a23ebabc38377ec246b50a))
+
 ## [0.4.1](https://github.com/maoudia/litertlm-tools/compare/v0.4.0...v0.4.1) (2026-12-23)
 
 
