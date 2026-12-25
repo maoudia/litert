@@ -61,14 +61,12 @@ jobs:
           mkdir -p assets
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets
           # The expected set, built from release.yml's staging logic:
-          # 4 CLI binaries + 4 studio bundles + 1 flatpak bundle.
+          # 3 CLI binaries + 3 studio bundles + 1 flatpak bundle.
           expected=(
             lmkit-aarch64-apple-darwin
-            lmkit-x86_64-apple-darwin
             lmkit-x86_64-unknown-linux-gnu
             lmkit-x86_64-pc-windows-msvc.exe
             lmkit-studio-aarch64-apple-darwin.tar.gz
-            lmkit-studio-x86_64-apple-darwin.tar.gz
             lmkit-studio-x86_64-unknown-linux-gnu.tar.gz
             lmkit-studio-x86_64-pc-windows-msvc.zip
             lmkit-studio-x86_64.flatpak
