@@ -497,8 +497,10 @@ fuzz — in the spirit of a RetroBoard-style estate:
   merged score is ratcheted against `.quality/mutation-floor.json` (**1.0**);
   the history is in
   [.quality/MUTATION-RESIDUALS.md](.quality/MUTATION-RESIDUALS.md). The CLI
-  and the Studio, UI included, run on macOS, where any surviving mutant fails
-  the job. A failure is visible on main and does not block releases.
+  and the Studio, UI included, run on macOS in the
+  [Mutation workflow](.github/workflows/mutation.yml), where any surviving
+  mutant fails the job; it keeps to three runners so CI and releases still get
+  one, and a newer push cancels it. A failure does not block releases.
 - **Nightly fuzz** — `cargo-fuzz` (nightly toolchain) on the two
   untrusted-input parsers: the SSE delta parser and the config TOML parser
   ([Fuzz workflow](.github/workflows/fuzz.yml)). A crash fails the nightly
