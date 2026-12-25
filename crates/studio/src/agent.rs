@@ -38,7 +38,8 @@ pub fn run(config: &Config, context: &Context, task: &str) -> Result<String, Str
     let window = config.window as usize * CHARS_PER_TOKEN;
     let mut history = vec![message(Role::User, task)];
     let mut early = false;
-    for round in 0.. {
+    let mut round = 0;
+    loop {
         let used: usize = history.iter().map(|m| m.content.len()).sum();
         early = early || used * 5 > window * 4;
         // The last round, or a full window, has no tools: it must answer.
@@ -90,8 +91,8 @@ pub fn run(config: &Config, context: &Context, task: &str) -> Result<String, Str
                 ..message(Role::Tool, &result)
             });
         }
+        round += 1;
     }
-    unreachable!("the last round always returns")
 }
 
 fn message(role: Role, content: &str) -> HistoryMsg {
@@ -223,6 +224,20 @@ mod tests {
             second.contains("approval") && !second.contains("hello"),
             "{second}"
         );
+    }
+
+    #[test]
+    fn a_failing_tool_is_told_to_the_helper_and_a_dead_server_ends_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        // The file asked for is not there.
+        let (port, seen) = serve(vec![ASKS_FOR_A_FILE, ANSWERS]);
+        let context = context(dir.path(), tools::Approval::Auto);
+        run(&config(port, 8192), &context, "read it").unwrap();
+        assert!(seen.lock().unwrap()[1].contains("Error:"));
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        assert!(run(&config(port, 8192), &context, "x").is_err());
     }
 
     #[test]
