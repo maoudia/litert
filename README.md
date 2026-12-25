@@ -158,7 +158,11 @@ keeps the command layer over `lmkit-core` and renders:
   sessions, presets and Markdown export. Each reply shows the accelerator,
   prefill and decode speed, and time to first token, opens a token count
   (cached and new input, output, thinking, context used) and can be read aloud
-  with the system's voice (`say` on macOS, `spd-say` on Linux). Tool calls take
+  with the system's voice (`say` on macOS, `spd-say` on Linux), or with your own:
+  put a program and its arguments on one line in `voice-command` in the state
+  folder and it reads the text on standard input. A thinking level menu
+  (Off, Budget, Full) sits on the chat bar, and a model's reasoning unfolds
+  under "Thought for N tokens". Tool calls take
   one line each; a click shows the arguments and result, or the pages a search
   found, in the side panel. **Search**, **Tools** (files and shell), **MCP**
   and **Skills** are on the chat bar; attachments and presets are behind **+**.

@@ -31,6 +31,8 @@ pub enum Script {
     /// Serve a raw JSON body with `content-type: application/json` — the
     /// `/v1/models` shape for the chat-models tests.
     Json(&'static str),
+    /// Stream this body as it is, as server-sent events.
+    Raw(&'static str),
     /// Stream the first default token, pause `pause`, then stream the rest
     /// and `data: [DONE]`. The pause is a deterministic mid-stream window
     /// for the cancellation test: the client has one token in hand and is
@@ -145,6 +147,11 @@ fn serve_one(mut stream: TcpStream, script: &Script) {
             let _ = stream.write_all(sent.as_bytes());
             let _ = stream.flush();
             // stream drops here => FIN before the declared length.
+        }
+        Script::Raw(body) => {
+            write_head(&mut stream, "text/event-stream", body.len());
+            let _ = stream.write_all(body.as_bytes());
+            let _ = stream.flush();
         }
         Script::Json(body) => {
             write_head(&mut stream, "application/json", body.len());

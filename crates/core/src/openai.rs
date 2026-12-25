@@ -94,6 +94,8 @@ impl ToolCall {
 pub struct Reply {
     pub usage: Option<Usage>,
     pub calls: Vec<ToolCall>,
+    /// What the model reasoned before it answered, when the server sends it.
+    pub thought: String,
 }
 
 /// Plain text, or the parts array multimodal messages need.
@@ -392,6 +394,7 @@ fn sse_loop(reader: &mut dyn BufRead, out: &mut dyn Write) -> Result<Reply, Stri
         }
         reply.usage = usage(payload).or(reply.usage);
         add_calls(payload, &mut reply.calls);
+        reply.thought.extend(delta_thought(payload));
         if let Some(text) = delta_content(payload) {
             out.write_all(text.as_bytes())
                 .map_err(|e| format!("failed to write output: {e}"))?;
@@ -442,6 +445,17 @@ pub fn delta_content(payload: &str) -> Option<String> {
     serde_json::from_str::<Value>(payload)
         .ok()?
         .pointer("/choices/0/delta/content")
+        .and_then(Value::as_str)
+        .map(String::from)
+}
+
+/// The reasoning piece of a delta: servers name it `reasoning_content` or
+/// `reasoning`.
+pub fn delta_thought(payload: &str) -> Option<String> {
+    let value = serde_json::from_str::<Value>(payload).ok()?;
+    ["reasoning_content", "reasoning"]
+        .iter()
+        .find_map(|key| value.pointer(&format!("/choices/0/delta/{key}")))
         .and_then(Value::as_str)
         .map(String::from)
 }
@@ -625,6 +639,18 @@ mod tests {
         let messages = build_messages(None, "Hi");
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].role, "user");
+    }
+
+    #[test]
+    fn delta_thought_reads_both_server_spellings() {
+        let a = r#"{"choices":[{"delta":{"reasoning_content":"hm"}}]}"#;
+        let b = r#"{"choices":[{"delta":{"reasoning":"ok"}}]}"#;
+        assert_eq!(delta_thought(a), Some("hm".into()));
+        assert_eq!(delta_thought(b), Some("ok".into()));
+        assert_eq!(
+            delta_thought(r#"{"choices":[{"delta":{"content":"x"}}]}"#),
+            None
+        );
     }
 
     #[test]

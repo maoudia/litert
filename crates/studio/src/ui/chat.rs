@@ -72,6 +72,8 @@ enum Menu {
     Projects,
     /// What the + button offers.
     Add,
+    /// How much the model thinks.
+    Think,
 }
 
 /// A reply being read aloud.
@@ -92,15 +94,6 @@ enum Thinking {
 }
 
 impl Thinking {
-    /// The next choice of the button; `budget` says the model has one.
-    fn next(self, budget: bool) -> Self {
-        match self {
-            Thinking::Off if budget => Thinking::Budget,
-            Thinking::Off | Thinking::Budget => Thinking::Full,
-            Thinking::Full => Thinking::Off,
-        }
-    }
-
     /// What the request says; nothing leaves it to the server's settings.
     fn request(self) -> Option<bool> {
         match self {
@@ -221,6 +214,8 @@ pub struct ChatView {
     pub params: Option<Entity<crate::ui::params::ParamsView>>,
     /// The reply whose token count is open.
     usage_open: Option<usize>,
+    /// Replies whose reasoning is unfolded.
+    thought_open: std::collections::HashSet<usize>,
     /// The question whose rail mark is under the pointer.
     rail_hover: Option<usize>,
     /// Take the keyboard at the next draw.
@@ -241,6 +236,7 @@ fn event_turn(event: &ChatEvent) -> u32 {
     match event {
         ChatEvent::Token { turn, .. }
         | ChatEvent::Usage { turn, .. }
+        | ChatEvent::Thought { turn, .. }
         | ChatEvent::Calls { turn, .. }
         | ChatEvent::Done { turn }
         | ChatEvent::Error { turn, .. } => *turn,
@@ -324,10 +320,14 @@ impl ChatView {
             voice_model: state_dir.as_deref().and_then(voice::load),
             params: None,
             usage_open: None,
+            thought_open: Default::default(),
             rail_hover: None,
             focus_next: false,
             speech: None,
-            voice_program: speak::program(std::env::consts::OS),
+            voice_program: state_dir
+                .as_deref()
+                .and_then(speak::custom)
+                .unwrap_or_else(|| speak::program(std::env::consts::OS)),
             last_count: 0,
             downloads_dir: std::env::var_os("HOME")
                 .map(|h| std::path::PathBuf::from(h).join("Downloads"))
@@ -1269,10 +1269,13 @@ fn attachment_view(a: &Attachment, theme: &Theme) -> gpui::AnyElement {
 fn turn(
     i: usize,
     m: ChatMsg,
-    actions: Option<Vec<gpui::AnyElement>>,
-    cards: Vec<gpui::AnyElement>,
+    (actions, cards): (Option<Vec<gpui::AnyElement>>, Vec<gpui::AnyElement>),
     usage: Option<gpui::Div>,
     on_tokens: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    (open, unfold): (
+        bool,
+        impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    ),
     theme: &Theme,
 ) -> impl IntoElement {
     let row = div().flex().flex_none().w_full().gap_3();
@@ -1319,16 +1322,43 @@ fn turn(
                 .children(
                     m.usage
                         .as_ref()
-                        .filter(|u| thought(u.reasoning_tokens))
-                        .map(|u| {
+                        .map(|u| u.reasoning_tokens)
+                        .filter(|&n| thought(n) || !m.thought.is_empty())
+                        .map(|tokens| {
+                            let text = m.thought.clone();
+                            let foldable = !text.is_empty();
                             div()
                                 .flex()
+                                .flex_col()
                                 .gap_1()
-                                .items_center()
-                                .text_xs()
-                                .text_color(theme.muted)
-                                .child(widgets::icon("brain", 12., theme.muted))
-                                .child(format!("Thought for {} tokens", u.reasoning_tokens))
+                                .child(
+                                    div()
+                                        .id(("chat-thought", i))
+                                        .debug_selector(move || format!("chat-thought-{i}"))
+                                        .flex()
+                                        .gap_1()
+                                        .items_center()
+                                        .text_xs()
+                                        .text_color(theme.muted)
+                                        .when(foldable, |d| d.cursor_pointer().on_click(unfold))
+                                        .child(widgets::icon("brain", 12., theme.muted))
+                                        .child(format!("Thought for {tokens} tokens"))
+                                        .children(foldable.then_some(if open {
+                                            "▾"
+                                        } else {
+                                            "▸"
+                                        })),
+                                )
+                                .children((foldable && open).then(|| {
+                                    div()
+                                        .debug_selector(move || format!("chat-thought-text-{i}"))
+                                        .pl_3()
+                                        .border_l_2()
+                                        .border_color(theme.field_border)
+                                        .text_sm()
+                                        .text_color(theme.muted)
+                                        .child(text)
+                                }))
                         }),
                 )
                 .children(if !content.is_empty() {
@@ -1909,7 +1939,22 @@ impl gpui::Render for ChatView {
                     .flatten();
                 let tokens =
                     cx.listener(move |view, _: &gpui::ClickEvent, _w, cx| view.toggle_usage(i, cx));
-                column().child(turn(i, m, actions, cards, usage, tokens, &theme))
+                let open = self.thought_open.contains(&i);
+                let unfold = cx.listener(move |view, _: &gpui::ClickEvent, _w, cx| {
+                    if !view.thought_open.remove(&i) {
+                        view.thought_open.insert(i);
+                    }
+                    cx.notify();
+                });
+                column().child(turn(
+                    i,
+                    m,
+                    (actions, cards),
+                    usage,
+                    tokens,
+                    (open, unfold),
+                    &theme,
+                ))
             }))
             .children(unanswered.then(|| column().child(waiting(&theme))));
 
@@ -1958,6 +2003,7 @@ impl gpui::Render for ChatView {
             Some(Menu::Mcp) => Some(self.mcp_menu(&theme, cx)),
             Some(Menu::Projects) => None,
             Some(Menu::Add) => Some(self.add_menu(&theme, cx)),
+            Some(Menu::Think) => Some(self.thinking_menu(&theme, cx)),
             None => None,
         };
         let composer = column()
@@ -2030,9 +2076,7 @@ impl gpui::Render for ChatView {
                                 false,
                                 &theme,
                                 cx.listener(|this, _: &gpui::ClickEvent, _w, cx| {
-                                    let budget = this.saved("thinking_budget", cx).is_some();
-                                    this.thinking = this.thinking.next(budget);
-                                    cx.notify();
+                                    this.toggle_menu(Menu::Think, cx)
                                 }),
                             ))
                             .child(self.search_button(&theme, cx))
@@ -2352,6 +2396,7 @@ mod tests {
                 usage: None,
                 preset: None,
                 calls: Vec::new(),
+                thought: String::new(),
             },
             ChatMsg {
                 role: Role::Assistant,
@@ -2360,6 +2405,7 @@ mod tests {
                 usage: None,
                 preset: None,
                 calls: Vec::new(),
+                thought: String::new(),
             },
         ];
         view.update(cx, |view, cx| {
@@ -2456,6 +2502,7 @@ mod tests {
                 usage: None,
                 preset: None,
                 calls: Vec::new(),
+                thought: String::new(),
             });
             view.autosave(cx);
         });
@@ -2486,6 +2533,7 @@ mod tests {
                 usage: None,
                 preset: None,
                 calls: Vec::new(),
+                thought: String::new(),
             });
             view.export_markdown(cx);
         });
@@ -2517,6 +2565,7 @@ mod tests {
             usage: None,
             preset: None,
             calls: Vec::new(),
+            thought: String::new(),
         };
         let npu = Some("a,npu");
         let question = [msg(Role::User, "q")];
@@ -2696,6 +2745,7 @@ mod ui_tests {
             usage: None,
             preset: None,
             calls: Vec::new(),
+            thought: String::new(),
         }
     }
 
@@ -3427,7 +3477,8 @@ mod ui_tests {
         click(cx, "chip-preset");
         assert!(!shown(cx, "preset-No preset"));
         click(cx, "chat-think");
-        assert!(view.read_with(cx, |v, _| v.thinking == Thinking::Full));
+        click(cx, "think-Full");
+        assert!(view.read_with(cx, |v, _| v.thinking == Thinking::Full && v.menu.is_none()));
         type_in(&view, "hi", cx);
         click(cx, "chat-send");
         answered(&view, cx);
@@ -3438,6 +3489,7 @@ mod ui_tests {
         );
         assert!(request.contains(r#""role":"system""#), "{request}");
         click(cx, "chat-think");
+        click(cx, "think-Off");
         click(cx, "chat-add");
         click(cx, "chat-preset");
         click(cx, "preset-No preset");
@@ -4402,6 +4454,44 @@ mod ui_tests {
             click(cx, way);
             assert!(!shown(cx, "usage-1"));
         }
+    }
+
+    #[gpui::test]
+    fn a_saved_budget_is_offered_as_a_thinking_level(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let base = sandbox.dir.path().join("cli");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(
+            base.join("config.json"),
+            r#"{"models":{"alpha":{"thinking_budget":64}}}"#,
+        )
+        .unwrap();
+        view.update(cx, |v, _| v.cli_base = Some(base.clone()));
+        cx.update(|_, cx| crate::ui::set_active_model(Some("alpha".into()), &sandbox.state(), cx));
+        click(cx, "chat-think");
+        assert!(shown(cx, "think-Full") && shown(cx, "think-Off"));
+        click(cx, "think-Budget");
+        assert!(view.read_with(cx, |v, _| v.thinking == Thinking::Budget));
+    }
+
+    #[gpui::test]
+    fn the_thought_unfolds_under_its_header(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let mut reply = msg(Role::Assistant, "answer");
+        reply.thought = "first I weigh it".into();
+        reply.usage = Some(crate::stats::Record {
+            reasoning_tokens: 4,
+            ..Default::default()
+        });
+        set_msgs(&view, vec![msg(Role::User, "go"), reply], cx);
+        assert!(shown(cx, "chat-thought-1"));
+        assert!(!shown(cx, "chat-thought-text-1"));
+        click(cx, "chat-thought-1");
+        assert!(shown(cx, "chat-thought-text-1"));
+        click(cx, "chat-thought-1");
+        assert!(!shown(cx, "chat-thought-text-1"));
     }
 
     #[gpui::test]
@@ -5490,11 +5580,9 @@ mod ui_tests {
     }
 
     #[test]
-    fn thinking_goes_round_with_or_without_a_budget() {
-        assert_eq!(Thinking::Off.next(true), Thinking::Budget);
-        assert_eq!(Thinking::Off.next(false), Thinking::Full);
-        assert_eq!(Thinking::Budget.next(true), Thinking::Full);
-        assert_eq!(Thinking::Full.next(true), Thinking::Off);
+    fn thinking_menu_picks_a_level() {
+        assert_eq!(Thinking::Off.request(), Some(false));
+        assert_eq!(Thinking::Full.request(), Some(true));
     }
 
     #[cfg(unix)]

@@ -41,6 +41,7 @@ fn turn_of(event: &ChatEvent) -> u32 {
     match event {
         ChatEvent::Token { turn, .. }
         | ChatEvent::Usage { turn, .. }
+        | ChatEvent::Thought { turn, .. }
         | ChatEvent::Calls { turn, .. }
         | ChatEvent::Done { turn }
         | ChatEvent::Error { turn, .. } => *turn,
@@ -150,6 +151,36 @@ fn token_stream_preserves_order_and_utf8() {
         })
         .collect();
     assert_eq!(text, "Hellohéllo🌍!");
+}
+
+#[test]
+fn the_reasoning_of_a_reply_arrives_before_its_end() {
+    let mut server = SseServer::start(Script::Raw(concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"}}]}\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n",
+        "data: [DONE]\n",
+    )));
+    let bridge = ChatBridge::new();
+    let (probe, emitter) = collector();
+    let turn = bridge
+        .spawn_turn(emitter, &target(&server), "Hi", &[], Vec::new())
+        .unwrap();
+    let events = wait_for_turn_end(&probe, turn);
+    server.shutdown();
+    assert_eq!(
+        events,
+        vec![
+            ChatEvent::Token {
+                turn,
+                text: "ok".into()
+            },
+            ChatEvent::Thought {
+                turn,
+                text: "hm".into()
+            },
+            ChatEvent::Done { turn },
+        ]
+    );
 }
 
 #[test]
