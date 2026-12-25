@@ -7,9 +7,47 @@ use lmkit_core::openai::{Extras, HistoryMsg, Role, chat_stream_with_history};
 
 use crate::tools::{self, Context};
 
+/// What a helper has done so far, and the way to stop it; shared with the
+/// card that shows it.
+#[derive(Clone, Debug, Default)]
+pub struct Watch {
+    steps: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Watch {
+    /// A new run starts from nothing.
+    pub fn reset(&self) {
+        self.steps.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.stop.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn log(&self, step: String) {
+        self.steps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(step);
+    }
+
+    /// The latest `n` steps, oldest first.
+    pub fn last(&self, n: usize) -> Vec<String> {
+        let steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
+        steps[steps.len().saturating_sub(n)..].to_vec()
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// Where the helper asks, and how much it can hold.
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub watch: Watch,
     pub host: String,
     pub port: u16,
     pub model: String,
@@ -39,7 +77,16 @@ pub fn run(config: &Config, context: &Context, task: &str) -> Result<String, Str
     let mut history = vec![message(Role::User, task)];
     let mut early = false;
     for round in 0.. {
+        if config.watch.stopped() {
+            return Err("stopped by the user".into());
+        }
         let used: usize = history.iter().map(|m| m.content.len()).sum();
+        config.watch.log(format!(
+            "round {} · {} / {} tokens",
+            round + 1,
+            used / CHARS_PER_TOKEN,
+            config.window
+        ));
         early = early || used * 5 > window * 4;
         // The last round, or a full window, has no tools: it must answer.
         let last = early || round >= ROUNDS;
@@ -78,7 +125,10 @@ pub fn run(config: &Config, context: &Context, task: &str) -> Result<String, Str
             ..message(Role::Assistant, &text)
         });
         for call in &reply.calls {
-            let result = if tools::runs_unasked(call, &inner.enabled, inner.plain_read(call)) {
+            let unasked = tools::runs_unasked(call, &inner.enabled, inner.plain_read(call));
+            let verb = if unasked { "ran" } else { "refused" };
+            config.watch.log(format!("{verb} {}", call.name));
+            let result = if unasked {
                 inner.run(call).unwrap_or_else(|e| format!("Error: {e}"))
             } else {
                 "Error: this needs the user's approval, which a helper cannot ask for. \
@@ -164,6 +214,7 @@ mod tests {
 
     fn config(port: u16, window: u64) -> Config {
         Config {
+            watch: Watch::default(),
             host: "127.0.0.1".into(),
             port,
             model: "m".into(),
@@ -234,6 +285,27 @@ mod tests {
         let answer = run(&config(port, 4), &context, "a long enough task to fill it").unwrap();
         assert!(answer.starts_with("[stopped early"), "{answer}");
         assert!(!seen.lock().unwrap()[0].contains(r#""tools""#));
+    }
+
+    #[test]
+    fn the_watch_shows_the_steps_and_a_stop_ends_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
+        let (port, _) = serve(vec![ASKS_FOR_A_FILE, ANSWERS]);
+        let context = context(dir.path(), tools::Approval::Reads);
+        let config = config(port, 8192);
+        run(&config, &context, "read it").unwrap();
+        let steps = config.watch.last(10);
+        assert_eq!(steps[0], "round 1 · 2 / 8192 tokens");
+        assert_eq!(steps[1], "ran read_file");
+        assert!(steps[2].starts_with("round 2"), "{steps:?}");
+        config.watch.stop();
+        assert_eq!(
+            run(&config, &context, "x").unwrap_err(),
+            "stopped by the user"
+        );
+        config.watch.reset();
+        assert!(config.watch.last(10).is_empty());
     }
 
     #[test]

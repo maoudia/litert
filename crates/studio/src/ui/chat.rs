@@ -221,6 +221,8 @@ pub struct ChatView {
     pub params: Option<Entity<crate::ui::params::ParamsView>>,
     /// The reply whose token count is open.
     usage_open: Option<usize>,
+    /// What the running helper is doing.
+    helper: crate::agent::Watch,
     /// The question whose rail mark is under the pointer.
     rail_hover: Option<usize>,
     /// Take the keyboard at the next draw.
@@ -324,6 +326,7 @@ impl ChatView {
             voice_model: state_dir.as_deref().and_then(voice::load),
             params: None,
             usage_open: None,
+            helper: Default::default(),
             rail_hover: None,
             focus_next: false,
             speech: None,
@@ -4180,6 +4183,29 @@ mod ui_tests {
         type_in(view, text, cx);
         click(cx, "chat-send");
         finished(view, cx);
+    }
+
+    #[gpui::test]
+    fn a_working_helper_shows_its_steps_and_can_be_stopped(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let mut reply = msg(Role::Assistant, "");
+        reply.calls = vec![crate::chat_state::Call {
+            call: lmkit_core::openai::ToolCall {
+                id: "c".into(),
+                name: crate::agent::TOOL.into(),
+                arguments: r#"{"task":"look"}"#.into(),
+            },
+            result: None,
+            running: true,
+        }];
+        set_msgs(&view, vec![msg(Role::User, "go"), reply], cx);
+        view.update(cx, |v, _| v.helper.log("ran read_file".into()));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(shown(cx, "helper-stop-1-0"));
+        click(cx, "helper-stop-1-0");
+        assert!(view.read_with(cx, |v, _| v.helper.stopped()));
     }
 
     #[gpui::test]

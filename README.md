@@ -165,7 +165,8 @@ keeps the command layer over `lmkit-core` and renders:
   **Helpers** (in Tools) lets the model hand a big task to a helper that works
   in a window of its own, on the same model, and returns a short answer; a
   helper's calls follow the same approval rules and are refused when they
-  would need asking.
+  would need asking. While it works, its card lists its steps and has a
+  **Stop** button.
   The context meter (used / maximum) sits at the top, and marks beside the
   transcript preview each question and jump to it. A reply can be branched into
   a new chat. Voice needs `ffmpeg` and a
