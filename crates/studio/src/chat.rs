@@ -28,6 +28,11 @@ pub enum ChatEvent {
         turn: u32,
         record: crate::stats::Record,
     },
+    /// What the model reasoned, once the stream has ended.
+    Thought {
+        turn: u32,
+        text: String,
+    },
     /// The model asks to run these before it can go on.
     Calls {
         turn: u32,
@@ -329,6 +334,12 @@ impl ChatBridge {
             let ms = |until: Instant| until.duration_since(started).as_millis() as u64;
             let end = Instant::now();
             let timing = (ms(writer.first_token.unwrap_or(end)), ms(end));
+            if let Ok(Ok(reply)) = &result
+                && !reply.thought.is_empty()
+            {
+                let text = reply.thought.clone();
+                let _ = producer_tx.send(ChatEvent::Thought { turn, text });
+            }
             // The calls go first, so the counts land on the same message.
             if let Ok(Ok(reply)) = &result
                 && !reply.calls.is_empty()
@@ -380,6 +391,7 @@ impl ChatEvent {
         match &mut self {
             ChatEvent::Token { turn, .. }
             | ChatEvent::Usage { turn, .. }
+            | ChatEvent::Thought { turn, .. }
             | ChatEvent::Calls { turn, .. }
             | ChatEvent::Done { turn }
             | ChatEvent::Error { turn, .. } => *turn = id,
@@ -414,7 +426,7 @@ mod tests {
         let run = |result, cancelled| outcome(result, cancelled, &target, (5, 9));
         let counted = Reply {
             usage: Some(usage),
-            calls: Vec::new(),
+            ..Reply::default()
         };
         let event = run(Ok(Ok(counted)), false);
         assert!(

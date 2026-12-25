@@ -4,7 +4,7 @@
 use gpui::{Context, FontWeight, SharedString, div, prelude::*};
 use lmkit_core::openai::ToolCall;
 
-use super::{ChatView, Menu, Turn, menu_hint, menu_panel, menu_title, state_dir_of};
+use super::{ChatView, Menu, Thinking, Turn, menu_hint, menu_panel, menu_title, state_dir_of};
 use crate::chat_state::Call;
 use crate::mcp;
 use crate::skills;
@@ -827,6 +827,42 @@ impl ChatView {
                 cx.notify();
             }),
         )))
+    }
+
+    pub(super) fn thinking_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let budget = self.saved("thinking_budget", cx);
+        let levels = [
+            (Thinking::Off, "Off", "Answer straight away".to_string()),
+            (
+                Thinking::Budget,
+                "Budget",
+                budget.map_or("No budget saved for this model".into(), |n| {
+                    format!("Up to {n} tokens")
+                }),
+            ),
+            (Thinking::Full, "Full", "As long as the model needs".into()),
+        ];
+        let rows: Vec<_> = levels
+            .into_iter()
+            .filter(|(level, ..)| *level != Thinking::Budget || budget.is_some())
+            .map(|(level, name, detail)| {
+                self.switch_row(
+                    format!("think-{name}"),
+                    (None, name.into(), detail),
+                    self.thinking == level,
+                    theme,
+                    cx,
+                    move |view, cx| {
+                        view.thinking = level;
+                        view.menu = None;
+                        cx.notify();
+                    },
+                )
+            })
+            .collect();
+        menu_panel(theme)
+            .child(menu_title("Thinking", theme, cx))
+            .children(rows)
     }
 
     pub(super) fn skills_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {

@@ -41,6 +41,9 @@ pub struct ChatMsg {
     /// Tools this reply asked for.
     #[serde(default)]
     pub calls: Vec<Call>,
+    /// What the model reasoned before it answered.
+    #[serde(default)]
+    pub thought: String,
 }
 
 /// The conversation plus the turn filter and busy/error flags.
@@ -70,6 +73,7 @@ impl ChatState {
             usage: None,
             preset: None,
             calls: Vec::new(),
+            thought: String::new(),
         });
         self.turn = Some(turn);
         self.busy = true;
@@ -132,6 +136,7 @@ impl ChatMsg {
             usage: None,
             preset: None,
             calls: Vec::new(),
+            thought: String::new(),
         }
     }
 }
@@ -160,6 +165,7 @@ pub fn reduce(mut state: ChatState, event: &ChatEvent) -> ChatState {
     let event_turn = match event {
         ChatEvent::Token { turn, .. }
         | ChatEvent::Usage { turn, .. }
+        | ChatEvent::Thought { turn, .. }
         | ChatEvent::Calls { turn, .. }
         | ChatEvent::Done { turn }
         | ChatEvent::Error { turn, .. } => *turn,
@@ -178,6 +184,11 @@ pub fn reduce(mut state: ChatState, event: &ChatEvent) -> ChatState {
         // A reply that was all thinking or all calls still needs a bubble.
         ChatEvent::Usage { record, .. } => {
             open_reply(&mut state, |_| true).usage = Some(record.clone());
+        }
+        ChatEvent::Thought { text, .. } => {
+            open_reply(&mut state, |m| m.calls.is_empty() && m.usage.is_none()).thought =
+                text.clone();
+            state.busy = true;
         }
         ChatEvent::Calls { calls, .. } => {
             open_reply(&mut state, |m| m.calls.is_empty() && m.usage.is_none()).calls = calls
@@ -242,6 +253,23 @@ mod tests {
     }
 
     #[test]
+    fn the_thought_lands_on_the_reply_it_came_with() {
+        let mut state = ChatState::new();
+        state.start_turn(1, "hi".into(), Vec::new());
+        let token = ChatEvent::Token {
+            turn: 1,
+            text: "ok".into(),
+        };
+        let thought = ChatEvent::Thought {
+            turn: 1,
+            text: "hmm".into(),
+        };
+        let state = reduce(reduce(state, &token), &thought);
+        assert_eq!(state.msgs.len(), 2);
+        assert_eq!(state.msgs[1].thought, "hmm");
+    }
+
+    #[test]
     fn calls_wait_on_their_reply_and_the_answer_goes_in_a_new_one() {
         let mut state = ChatState::new();
         state.start_turn(1, "go".into(), Vec::new());
@@ -300,6 +328,7 @@ mod tests {
                     usage: None,
                     preset: None,
                     calls: Vec::new(),
+                    thought: String::new(),
                 },
                 ChatMsg {
                     role: Role::Assistant,
@@ -308,6 +337,7 @@ mod tests {
                     usage: None,
                     preset: None,
                     calls: Vec::new(),
+                    thought: String::new(),
                 },
             ],
             turn: Some(0),
@@ -368,6 +398,7 @@ mod tests {
                 usage: None,
                 preset: None,
                 calls: Vec::new(),
+                thought: String::new(),
             }],
             turn: Some(0),
             busy: true,
