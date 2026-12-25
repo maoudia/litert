@@ -73,6 +73,11 @@ mise install      # rust + python + node + cargo-llvm-cov (node: report converte
 mise run setup    # .venv with litert-lm
 ```
 
+`litert-lm` counts a model's reasoning but does not send it. The setup tasks
+run `scripts/show_reasoning.py` so that LMKit Studio can show it; after
+upgrading `litert-lm` another way, run that script with the venv's Python and
+restart the server.
+
 Inside the repo, `LITERT_LM_BIN` is set to the venv's `litert-lm`
 automatically, so `lmkit start` finds the right binary.
 
