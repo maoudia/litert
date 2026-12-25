@@ -94,6 +94,9 @@ fn icon_of(name: &str) -> &'static str {
 /// What the model is told when the user says no.
 const REFUSED: &str = "The user refused this call.";
 
+/// Skills listed while a `/` is typed; typing on narrows them.
+const SLASH_ROWS: usize = 6;
+
 impl ChatView {
     /// Where the user's files, skills and server settings are.
     pub fn set_home(&mut self, home: std::path::PathBuf, cx: &mut Context<Self>) {
@@ -231,6 +234,66 @@ impl ChatView {
             .filter(|s| self.enabled.skills.contains(&s.name))
             .collect();
         skills::catalog(&on)
+    }
+
+    /// The skill called last in the conversation, `prompt` included: it holds
+    /// until another is called.
+    pub(super) fn called_skill<'a>(
+        &self,
+        prompt: &'a str,
+        sent: &'a [crate::chat_state::ChatMsg],
+    ) -> Option<skills::Skill> {
+        let earlier = sent
+            .iter()
+            .rev()
+            .filter(|m| m.role == crate::chat_state::Role::User);
+        std::iter::once(prompt)
+            .chain(earlier.map(|m| m.content.as_str()))
+            .find_map(|text| skills::called(&self.skills, text))
+            .cloned()
+    }
+
+    /// The skills the `/` being typed can still name, above the composer.
+    pub(super) fn slash_list(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let typed = self.input.read(cx).content().to_string();
+        let found = skills::starting(&self.skills, &typed);
+        let rows: Vec<_> = found
+            .iter()
+            .take(SLASH_ROWS)
+            .map(|skill| {
+                let name = skill.name.clone();
+                let about: String = skill.description.chars().take(70).collect();
+                div().flex().child(widgets::button(
+                    format!("slash-{name}"),
+                    None,
+                    format!("/{name}  {about}"),
+                    Kind::Plain,
+                    false,
+                    theme,
+                    cx.listener(move |view, _: &gpui::ClickEvent, _w, cx| {
+                        view.fill_slash(&name, cx)
+                    }),
+                ))
+            })
+            .collect();
+        (!rows.is_empty()).then(|| div().flex().flex_col().gap_1().children(rows))
+    }
+
+    fn fill_slash(&mut self, name: &str, cx: &mut Context<Self>) {
+        let whole = format!("/{name} ");
+        self.input
+            .update(cx, |input, cx| input.set_content(&whole, cx));
+    }
+
+    /// Tab takes the first skill on the list.
+    pub(super) fn complete_slash(&mut self, cx: &mut Context<Self>) {
+        let typed = self.input.read(cx).content().to_string();
+        if let Some(name) = skills::starting(&self.skills, &typed)
+            .first()
+            .map(|s| s.name.clone())
+        {
+            self.fill_slash(&name, cx);
+        }
     }
 
     /// Run what may run by itself; once every call has its result, give them

@@ -216,6 +216,10 @@ keeps the command layer over `lmkit-core` and renders:
   model that takes audio (Gemma 4 does). The text shows only if the server sends
   it; otherwise you see the token count. The first run on NPU is slower while the model
   is prepared, and the app says so while you wait.
+- **Slash skills** — type `/` and a skill's name (`/grill-me`, or `/grill me`)
+  to call it; a list narrows as you type and **Tab** completes. Its
+  instructions, and those of the skills it names, go with every request of
+  that chat until you call another. It need not be switched on in Skills.
 - **Side panel** — how full the context window is and what fills it (the total
   is the server's count, the split an estimate), a live monitor, the model's
   parameters and the terminal.

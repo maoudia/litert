@@ -270,11 +270,20 @@ impl ChatView {
             input.bare = true;
             input
         });
-        cx.observe(&input, |_, _, cx| cx.notify()).detach();
+        cx.observe(&input, |_, input, cx| {
+            // Tab is the list's while a `/` is being typed, else the window's.
+            let slash = input.read(cx).content().starts_with('/');
+            input.update(cx, |input, _| input.suggests = slash);
+            cx.notify();
+        })
+        .detach();
         let project_search = cx.new(|cx| TextInput::new("Search projects…", cx));
         cx.observe(&project_search, |_, _, cx| cx.notify()).detach();
-        // Submit is the only event an input has.
-        let submit = cx.subscribe(&input, |this, _, _: &TextInputEvent, cx| this.send(cx));
+        let submit = cx.subscribe(&input, |this, _, event, cx| match event {
+            TextInputEvent::Submit => this.send(cx),
+            TextInputEvent::Complete => this.complete_slash(cx),
+            TextInputEvent::Older | TextInputEvent::Newer => {}
+        });
         Self {
             cmds,
             bridge: Arc::new(ChatBridge::new()),
@@ -429,6 +438,9 @@ impl ChatView {
         let catalog = (!offered.is_empty())
             .then(|| self.skill_catalog())
             .flatten();
+        let called = self
+            .called_skill(&prompt, &kept.msgs)
+            .map(|skill| (skill, self.skills.clone()));
         let cli_base = self.cli_base.clone();
         let cmds = self.cmds.clone();
         let bridge = Arc::clone(&self.bridge);
@@ -467,6 +479,12 @@ impl ChatView {
                     Some(system) => format!("{system}\n\n{catalog}"),
                     None => catalog,
                 });
+            }
+            if let Some((skill, all)) = called {
+                let how = crate::skills::instructions(&all, &skill)
+                    .map_err(|e| format!("cannot read /{}: {e}", skill.name))?;
+                let system = target.system.into_iter().chain([how]);
+                target.system = Some(system.collect::<Vec<_>>().join("\n\n"));
             }
             let parts = sent
                 .iter()
@@ -2044,6 +2062,7 @@ impl gpui::Render for ChatView {
                     .border_color(theme.field_border)
                     .bg(theme.field)
                     .shadow_md()
+                    .children(self.slash_list(&theme, cx))
                     .children(self.pending_chips(&theme, cx))
                     .child(div().w_full().child(self.input.clone()))
                     .child(
@@ -4844,6 +4863,44 @@ mod ui_tests {
         click(cx, "chat-panel");
         click(cx, "panel-monitor");
         assert!(shown(cx, "on:panel-monitor"));
+    }
+
+    #[gpui::test]
+    fn a_slash_calls_a_skill_and_it_holds_for_the_chat(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let home = tempfile::tempdir().unwrap();
+        for (name, body) in [("grill-me", "Use \"grilling\"."), ("grilling", "Ask hard.")] {
+            let folder = home.path().join(".claude/skills").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            let text = format!("---\nname: {name}\ndescription: d\n---\n{body}\n");
+            std::fs::write(folder.join("SKILL.md"), text).unwrap();
+        }
+        view.update(cx, |v, cx| v.set_home(home.path().to_path_buf(), cx));
+        settle(cx, |cx| view.read_with(cx, |v, _| v.skills.len() > 4));
+        cx.update(|_, cx| cx.bind_keys(crate::ui::key_bindings()));
+        click(cx, "input-Ask anything…");
+        type_in(&view, "/gri", cx);
+        assert!(shown(cx, "slash-grill-me") && shown(cx, "slash-grilling"));
+        cx.simulate_keystrokes("up down tab");
+        assert_eq!(draft(&view, cx), "/grill-me ");
+        assert!(!shown(cx, "slash-grilling"));
+        type_in(&view, "/gri", cx);
+        click(cx, "slash-grilling");
+        assert_eq!(draft(&view, cx), "/grilling ");
+        // Nothing left to complete.
+        view.update(cx, |v, cx| v.complete_slash(cx));
+        for text in ["/grill me on my plan", "go on"] {
+            type_in(&view, text, cx);
+            click(cx, "chat-send");
+            answered(&view, cx);
+            let sent = compact(sandbox.requests().last().unwrap());
+            assert!(sent.contains(&compact("Ask hard.")), "{text}: {sent}");
+        }
+        std::fs::remove_file(home.path().join(".claude/skills/grill-me/SKILL.md")).unwrap();
+        type_in(&view, "again", cx);
+        click(cx, "chat-send");
+        settle(cx, |cx| view.read_with(cx, |v, _| v.state.error.is_some()));
     }
 
     #[gpui::test]

@@ -141,6 +141,69 @@ pub fn find_in(home: &Path, folder: &Path) -> Vec<Skill> {
     found
 }
 
+/// Characters of skill instructions sent with a request, so that a small
+/// context window keeps room for the conversation.
+const CALL_LIMIT: usize = 8000;
+
+/// Whether `text` starts with `name`, written with hyphens or spaces.
+fn starts_as(text: &str, name: &str) -> bool {
+    let mut typed = text.chars();
+    name.chars().all(|n| {
+        typed.next().is_some_and(|c| match n {
+            '-' => c == '-' || c == ' ',
+            n => c.to_lowercase().eq(n.to_lowercase()),
+        })
+    }) && typed.next().is_none_or(char::is_whitespace)
+}
+
+/// The skill `text` calls with a leading `/`; the longest name wins.
+pub fn called<'a>(skills: &'a [Skill], text: &str) -> Option<&'a Skill> {
+    let text = text.strip_prefix('/')?;
+    skills
+        .iter()
+        .filter(|s| starts_as(text, &s.name))
+        .max_by_key(|s| s.name.len())
+}
+
+/// The skills that `typed`, a `/` and the start of a name, could still become.
+pub fn starting<'a>(skills: &'a [Skill], typed: &str) -> Vec<&'a Skill> {
+    let Some(start) = typed.strip_prefix('/') else {
+        return Vec::new();
+    };
+    let start = start.to_lowercase().replace(' ', "-");
+    skills
+        .iter()
+        .filter(|s| s.name.to_lowercase().starts_with(&start))
+        .collect()
+}
+
+/// What the system prompt says once the user has called `skill`: its
+/// instructions, then those of the skills it names, which the model then has
+/// no need to load.
+pub fn instructions(skills: &[Skill], skill: &Skill) -> std::io::Result<String> {
+    let mut text = format!(
+        "The user called the skill /{}. Follow it; the skills it names are included.\n\n{}",
+        skill.name,
+        skill.text()?
+    );
+    let named: Vec<&Skill> = skills
+        .iter()
+        .filter(|s| s.name != skill.name)
+        .filter(|s| {
+            [format!("\"{}\"", s.name), format!("`{}`", s.name)]
+                .iter()
+                .any(|quoted| text.contains(quoted))
+        })
+        .collect();
+    for other in named {
+        text = format!("{text}\n\nThe skill {}:\n\n{}", other.name, other.text()?);
+    }
+    Ok(match text.char_indices().nth(CALL_LIMIT) {
+        Some((at, _)) => format!("{}\n[the rest was left out]", &text[..at]),
+        None => text,
+    })
+}
+
 /// What the system prompt says about `skills`: one line each, cut short so a
 /// small context window is not spent on the catalog.
 pub fn catalog(skills: &[&Skill]) -> Option<String> {
@@ -215,6 +278,49 @@ mod tests {
         let text = catalog(&found.iter().collect::<Vec<_>>()).unwrap();
         assert!(text.contains("- beta: Mine.\n"), "{text}");
         assert_eq!(catalog(&[]), None);
+    }
+
+    #[test]
+    fn a_slash_calls_a_skill_with_those_it_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = dir.path();
+        let skill = |name: &str, body: &str| format!("---\nname: {name}\n---\n{body}\n");
+        write(h, ".claude/skills/grill", &skill("grill", "Grill."));
+        write(
+            h,
+            ".claude/skills/grill-me",
+            &skill("grill-me", "Use \"grilling\" and `long`."),
+        );
+        write(
+            h,
+            ".claude/skills/grilling",
+            &skill("grilling", "Ask hard."),
+        );
+        write(h, ".claude/skills/long", &skill("long", &"x".repeat(9000)));
+        let found = find(h);
+        let name = |text: &str| called(&found, text).map(|s| s.name.as_str());
+        assert_eq!(name("/grill me on this"), Some("grill-me"));
+        assert_eq!(name("/Grill-Me"), Some("grill-me"));
+        assert_eq!(name("/grill the plan"), Some("grill"));
+        for text in ["grill me", "/grillme", "/etc/hosts", "/"] {
+            assert_eq!(name(text), None, "{text}");
+        }
+        let names = |typed| {
+            let found = starting(&found, typed);
+            found.iter().map(|s| s.name.as_str()).collect::<Vec<_>>()
+        };
+        assert_eq!(names("/grill m"), ["grill-me"]);
+        assert!(names("/grill me ").is_empty() && names("grill").is_empty());
+        let text = instructions(&found, called(&found, "/grill-me").unwrap()).unwrap();
+        assert!(text.contains("The skill grilling:") && text.contains("Ask hard."));
+        assert!(text.ends_with("[the rest was left out]"));
+        let gone = Skill {
+            name: "gone".into(),
+            description: String::new(),
+            file: h.join("none"),
+            from: "",
+        };
+        assert!(instructions(&found, &gone).is_err());
     }
 
     #[test]
