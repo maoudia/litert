@@ -309,9 +309,7 @@ mod tests {
     fn answering(watch: &Watch, yes: bool) -> std::thread::JoinHandle<()> {
         let watch = watch.clone();
         std::thread::spawn(move || {
-            while watch.pending().is_none() {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
+            while watch.pending().is_none() {}
             watch.answer(yes);
         })
     }
@@ -343,9 +341,7 @@ mod tests {
             arguments: "{}".into(),
         };
         let asked = std::thread::spawn(move || waiting.ask(&call));
-        while watch.pending().is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        while watch.pending().is_none() {}
         watch.stop();
         assert!(!asked.join().unwrap());
         // Nobody asked: an answer goes nowhere.

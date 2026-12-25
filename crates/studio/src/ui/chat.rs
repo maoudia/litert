@@ -4228,9 +4228,7 @@ mod ui_tests {
             let watch = watch.clone();
             move || watch.ask_for_test("run_command")
         });
-        while watch.pending().is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        while watch.pending().is_none() {}
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert!(shown(cx, "helper-allow-1-0") && shown(cx, "helper-deny-1-0"));
@@ -4240,9 +4238,7 @@ mod ui_tests {
             let watch = watch.clone();
             move || watch.ask_for_test("run_command")
         });
-        while watch.pending().is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        while watch.pending().is_none() {}
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         click(cx, "helper-deny-1-0");
