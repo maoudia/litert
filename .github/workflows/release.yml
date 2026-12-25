@@ -36,8 +36,6 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             os: macos-latest
-          - target: x86_64-apple-darwin
-            os: macos-latest
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
           - target: x86_64-pc-windows-msvc
@@ -77,16 +75,11 @@ jobs:
           name: lmkit-${{ matrix.target }}
           path: lmkit-${{ matrix.target }}*
 
-  # LMKit Studio bundles: same 4-target matrix as the CLI build; the staged
+  # LMKit Studio bundles: same 3-target matrix as the CLI build; the staged
   # files feed the release job's dist/* merge like the CLI artifacts do.
   studio-bundle:
-    # Serialize after build: the macOS runner pool supplies ~2 concurrent
-    # macos-latest runners. With build (2 macOS) and studio-bundle (2 macOS)
-    # running concurrently, 4 macOS jobs compete and the pool cancels the
-    # excess — proven across four v0.3.0 release attempts (the identical
-    # build succeeds in ~90s whenever it gets a runner). This dependency
-    # drops peak macOS concurrency to 2 (build phase, then studio phase),
-    # fitting the pool's supply while keeping EVERY release asset.
+    # Serialize after build: hosted macOS runners are scarce, and one macOS job
+    # at a time waits less than two competing for them.
     needs: [build]
     timeout-minutes: 120
     permissions:
@@ -99,8 +92,6 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            os: macos-latest
-          - target: x86_64-apple-darwin
             os: macos-latest
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest

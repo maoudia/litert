@@ -51,7 +51,7 @@ lmkit stop                         # terminate it
 
 ## Platforms
 
-macOS (Apple Silicon / Intel), Linux (x86_64), and Windows (x86_64). The
+macOS (Apple Silicon), Linux (x86_64), and Windows (x86_64). The
 `litert-lm` server itself supports the same three.
 
 ## Requirements
@@ -292,7 +292,7 @@ e.g. `v0.2.0`) builds everything and attaches it to the GitHub Release:
 
 | Platform | CLI | LMKit Studio |
 |---|---|---|
-| macOS (arm64 + x86_64) | `lmkit-<target>` | `lmkit-studio-<target>.tar.gz` (contains `LMKit Studio.app`) |
+| macOS (Apple Silicon) | `lmkit-<target>` | `lmkit-studio-<target>.tar.gz` (contains `LMKit Studio.app`) |
 | Linux x86_64 | `lmkit-x86_64-unknown-linux-gnu` | `lmkit-studio-x86_64-unknown-linux-gnu.tar.gz` + `lmkit-studio-x86_64.flatpak` |
 | Windows x86_64 | `lmkit-x86_64-pc-windows-msvc.exe` | `lmkit-studio-x86_64-pc-windows-msvc.zip` |
 
