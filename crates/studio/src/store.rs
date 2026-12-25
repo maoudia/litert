@@ -129,6 +129,7 @@ mod tests {
             usage: None,
             preset: None,
             calls: Vec::new(),
+            thought: String::new(),
         }
     }
 

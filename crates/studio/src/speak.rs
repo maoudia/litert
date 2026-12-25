@@ -22,6 +22,22 @@ pub fn program(os: &str) -> (&'static str, &'static [&'static str]) {
     }
 }
 
+/// The user's own voice: the first line of `voice-command` in the state
+/// folder, a program and its arguments split on spaces, that reads the text
+/// on standard input (a Piper or Kokoro wrapper script, say).
+pub fn custom(state_dir: &std::path::Path) -> Option<(&'static str, &'static [&'static str])> {
+    let line = std::fs::read_to_string(state_dir.join("voice-command")).ok()?;
+    // shortcut: no quoting, so a path with spaces needs a wrapper script;
+    // leaked once at startup so the voice keeps its `&'static` shape.
+    let line: &'static str = Box::leak(line.lines().next()?.trim().to_string().into_boxed_str());
+    let mut words = line.split_whitespace();
+    let program = words.next()?;
+    Some((
+        program,
+        Box::leak(words.collect::<Vec<_>>().into_boxed_slice()),
+    ))
+}
+
 /// What of a Markdown reply is worth hearing: no code, no markup signs.
 pub fn plain(markdown: &str) -> String {
     let mut code = false;
@@ -77,6 +93,21 @@ mod tests {
         assert_eq!(program("macos"), ("say", &["-f", "-"][..]));
         assert_eq!(program("windows").0, "powershell");
         assert_eq!(program("linux").0, "spd-say");
+    }
+
+    #[test]
+    fn a_voice_command_file_replaces_the_system_voice() {
+        let dir = std::env::temp_dir().join(format!("lmkit-voice-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(custom(&dir), None);
+        std::fs::write(dir.join("voice-command"), "piper-say --voice en  --fast\n").unwrap();
+        assert_eq!(
+            custom(&dir),
+            Some(("piper-say", &["--voice", "en", "--fast"][..]))
+        );
+        std::fs::write(dir.join("voice-command"), "\n").unwrap();
+        assert_eq!(custom(&dir), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -41,6 +41,7 @@ fn turn_of(event: &ChatEvent) -> u32 {
     match event {
         ChatEvent::Token { turn, .. }
         | ChatEvent::Usage { turn, .. }
+        | ChatEvent::Thought { turn, .. }
         | ChatEvent::Calls { turn, .. }
         | ChatEvent::Done { turn }
         | ChatEvent::Error { turn, .. } => *turn,

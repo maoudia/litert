@@ -63,6 +63,7 @@ mod tests {
                     usage: None,
                     preset: None,
                     calls: Vec::new(),
+                    thought: String::new(),
                 },
                 ChatMsg {
                     role: Role::Assistant,
@@ -71,6 +72,7 @@ mod tests {
                     usage: None,
                     preset: None,
                     calls: Vec::new(),
+                    thought: String::new(),
                 },
             ],
         };
