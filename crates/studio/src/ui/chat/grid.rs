@@ -219,6 +219,7 @@ impl TermView {
         cx.spawn(async move |this, cx| {
             let mut seen = 0;
             let mut open = true;
+            // The view owns this task, so it cannot outlive the view.
             while open {
                 cx.background_executor()
                     .timer(Duration::from_millis(30))
@@ -227,12 +228,11 @@ impl TermView {
                 open = !term.closed();
                 let version = term.version();
                 if std::mem::replace(&mut seen, version) != version {
-                    let drawn = this.update(cx, |view, cx| {
+                    let _ = this.update(cx, |view, cx| {
                         // The text under a selection has moved.
                         view.picked = None;
                         cx.notify();
                     });
-                    open &= drawn.is_ok();
                 }
             }
         })
@@ -287,7 +287,7 @@ impl TermView {
             .term
             .with_screen(|s| (s.alternate_screen(), s.application_cursor()));
         if full {
-            let key = arrow(if lines > 0. { 'A' } else { 'B' }, cursor);
+            let key = arrow(if lines.is_sign_positive() { 'A' } else { 'B' }, cursor);
             self.term.send(&key.repeat(lines.abs() as usize));
         } else {
             self.term.scroll(lines as isize);

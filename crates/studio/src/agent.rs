@@ -110,7 +110,6 @@ pub fn run(config: &Config, context: &Context, task: &str) -> Result<String, Str
     enabled.agents = false;
     let inner = Context {
         enabled,
-        agent: None,
         ..context.clone()
     };
     let window = config.window as usize * CHARS_PER_TOKEN;
@@ -226,17 +225,19 @@ mod tests {
                 // Headers line by line, then exactly the body they announce:
                 // no dependence on how the bytes were split in transit.
                 let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-                let length = std::io::BufRead::lines(&mut reader)
+                let headers: Vec<String> = std::io::BufRead::lines(&mut reader)
                     .map_while(Result::ok)
                     .take_while(|line| !line.is_empty())
-                    .filter_map(|line| {
+                    .collect();
+                let length = headers
+                    .iter()
+                    .find_map(|line| {
                         line.to_lowercase()
                             .strip_prefix("content-length:")?
                             .trim()
                             .parse::<usize>()
                             .ok()
                     })
-                    .next()
                     .unwrap_or(0);
                 let mut body = vec![0; length];
                 let _ = reader.read_exact(&mut body);
@@ -296,11 +297,13 @@ mod tests {
         let context = context(dir.path(), tools::Approval::Reads);
         let answer = run(&config(port, 8192), &context, "what is in a.txt").unwrap();
         assert_eq!(answer, "it says hello");
-        let second = seen.lock().unwrap()[1].clone();
-        assert!(
-            second.contains("hello") && second.contains("c1"),
-            "{second}"
-        );
+        let first = seen.lock().unwrap()[0].replace([' ', '\n'], "");
+        assert!(first.contains(r#""reasoning_effort":"none""#), "{first}");
+        assert!(first.contains(r#""tools""#), "{first}");
+        let second = seen.lock().unwrap()[1].replace([' ', '\n'], "");
+        assert!(second.contains("hello"), "{second}");
+        assert!(second.contains(r#""tool_calls""#), "{second}");
+        assert!(second.contains(r#""tool_call_id":"c1""#), "{second}");
         // A helper cannot start another.
         assert!(!second.contains(TOOL), "{second}");
     }
@@ -309,7 +312,8 @@ mod tests {
     fn answering(watch: &Watch, yes: bool) -> std::thread::JoinHandle<()> {
         let watch = watch.clone();
         std::thread::spawn(move || {
-            while watch.pending().is_none() {}
+            let since = std::time::Instant::now();
+            while watch.pending().is_none() && since.elapsed().as_secs() < 10 {}
             watch.answer(yes);
         })
     }
@@ -328,6 +332,52 @@ mod tests {
             let second = seen.lock().unwrap()[1].clone();
             assert_eq!(second.contains("hello"), ran, "{second}");
             assert_eq!(second.contains("did not allow"), !ran, "{second}");
+        }
+    }
+
+    #[test]
+    fn a_helper_that_asks_for_a_helper_is_turned_down() {
+        const ASKS_FOR_A_HELPER: &str = concat!(
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c2","function":{"name":"run_agent","arguments":"{\"task\":\"again\"}"}}]}}]}"#,
+            "\n\ndata: [DONE]\n\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (port, seen) = serve(vec![ASKS_FOR_A_HELPER, ANSWERS]);
+        let mut context = context(dir.path(), tools::Approval::Full);
+        context.agent = Some(config(port, 8192));
+        let config = config(port, 8192);
+        // Off inside a helper, so it asks; even a yes finds no one to hand to.
+        let user = answering(&config.watch, true);
+        let answer = run(&config, &context, "x").unwrap();
+        user.join().unwrap();
+        assert_eq!(answer, "it says hello");
+        // The second request is the helper's own, not one of a helper's helper.
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].contains("Error:"), "{}", seen[1]);
+    }
+
+    #[test]
+    fn a_question_waits_for_a_slow_answer() {
+        let watch = Watch::default();
+        let waiting = watch.clone();
+        let asked = std::thread::spawn(move || waiting.ask_for_test("read_file"));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        watch.answer(true);
+        assert!(asked.join().unwrap());
+    }
+
+    #[test]
+    fn a_window_is_full_past_four_fifths_and_the_answer_takes_a_quarter_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let context = context(dir.path(), tools::Approval::Reads);
+        // 5 tokens are 15 characters: 12 still fit, 13 do not.
+        for (task, early) in [("twelve chars", false), ("thirteen char", true)] {
+            let (port, seen) = serve(vec![ANSWERS]);
+            let answer = run(&config(port, 5), &context, task).unwrap();
+            assert_eq!(answer.starts_with("[stopped early"), early, "{answer}");
+            assert!(answer.ends_with("it …"), "{answer}");
+            assert_eq!(seen.lock().unwrap()[0].contains(r#""tools""#), !early);
         }
     }
 

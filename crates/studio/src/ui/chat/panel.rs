@@ -117,7 +117,7 @@ pub(super) struct Panel {
     call: (usize, usize),
     pub(super) history: Vec<Readings>,
     /// Reads the computer while the Monitor tab is up; dropping it stops it.
-    sampling: Option<Task<()>>,
+    pub(super) sampling: Option<Task<()>>,
     /// Site icons by host; `None` while on its way or when there is none.
     icons: HashMap<String, Option<Arc<Image>>>,
     /// Another place to get them from, instead of [`ICONS`].
@@ -186,9 +186,22 @@ fn bars(values: &[u64], top: u64, color: Hsla, theme: &Theme) -> gpui::Div {
                 .flex_1()
                 .max_w(px(12.))
                 .rounded_sm()
-                .h(relative((*v as f32 / top.max(1) as f32).clamp(0.04, 1.)))
+                .h(relative(height(*v, top)))
                 .bg(color)
         }))
+}
+
+/// A bar's share of the chart; a low value still shows.
+fn height(value: u64, top: u64) -> f32 {
+    (value as f32 / top.max(1) as f32).clamp(0.04, 1.)
+}
+
+fn call_title(name: &str) -> String {
+    if name == "web_search" {
+        "Search results".to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 fn percent(used: u64, total: u64) -> u64 {
@@ -411,11 +424,7 @@ impl ChatView {
             div()
                 .text_sm()
                 .font_weight(FontWeight::BOLD)
-                .child(match call {
-                    Some(c) if c.call.name == "web_search" => "Search results".to_string(),
-                    Some(c) => c.call.name.clone(),
-                    None => String::new(),
-                })
+                .child(call.map(|c| call_title(&c.call.name)).unwrap_or_default())
         } else {
             widgets::segmented(theme).children(tabs)
         };
@@ -722,8 +731,16 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Panel, PanelTab, breakdown, hits, host, percent};
+    use super::{Panel, PanelTab, breakdown, call_title, height, hits, host, percent};
     use gpui::px;
+
+    #[test]
+    fn bars_and_titles_read_right() {
+        assert_eq!(height(1, 4), 0.25);
+        assert_eq!(height(0, 0), 0.04);
+        assert_eq!(call_title("web_search"), "Search results");
+        assert_eq!(call_title("run_agent"), "run_agent");
+    }
 
     #[test]
     fn the_chat_list_gives_way_to_the_panel_in_a_narrow_window() {

@@ -3999,6 +3999,25 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn leaving_the_bar_focuses_the_terminal_and_only_the_monitor_samples(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        click(cx, "chat-panel");
+        click(cx, "panel-monitor");
+        assert!(view.read_with(cx, |v, _| v.panel.sampling.is_some()));
+        click(cx, "panel-terminal");
+        assert!(view.read_with(cx, |v, _| v.panel.sampling.is_none()));
+        click(cx, "term-local");
+        settle(cx, |cx| view.read_with(cx, |v, _| v.session.is_some()));
+        view.update_in(cx, |v, window, cx| {
+            let front = v.terminals.open[0].1.clone();
+            front.update(cx, |view, _| view.wants_focus = false);
+            v.leave_bar(&LeaveBar, window, cx);
+            assert!(front.read(cx).wants_focus);
+        });
+    }
+
+    #[gpui::test]
     fn the_command_bar_does_nothing_where_it_should_not(cx: &mut TestAppContext) {
         let sandbox = Sandbox::new();
         let (view, cx) = open(&sandbox, cx);
