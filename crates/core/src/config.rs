@@ -16,6 +16,30 @@ pub struct FileConfig {
     pub backend: Option<String>,
     pub max_tokens: Option<u32>,
     pub binary: Option<String>,
+    /// Where litert-lm keeps models and caches, in place of `~/.litert-lm`.
+    pub models_dir: Option<String>,
+}
+
+/// The model folder chosen in Settings, unless `LITERT_LM_DIR` already says.
+pub fn models_dir(state_dir: &Path, already_set: bool) -> Option<PathBuf> {
+    let chosen = load(&path(state_dir)).ok()?.models_dir?;
+    (!already_set && !chosen.is_empty()).then(|| chosen.into())
+}
+
+/// Point litert-lm, and every process started from here, at that folder, and
+/// keep the app's own folder private.
+/// Call first thing in `main`, before any thread starts.
+pub fn apply_models_dir() {
+    let set = std::env::var_os("LITERT_LM_DIR").is_some();
+    let Ok(state) = crate::supervisor::state_dir() else {
+        return;
+    };
+    crate::supervisor::keep_private(&state);
+    if let Some(dir) = models_dir(&state, set) {
+        // SAFETY: called before anything else runs, so nothing reads the
+        // environment at the same time.
+        unsafe { std::env::set_var("LITERT_LM_DIR", dir) };
+    }
 }
 
 pub fn path(state_dir: &Path) -> PathBuf {
@@ -72,6 +96,7 @@ mod tests {
                 backend: Some("gpu".into()),
                 max_tokens: Some(128),
                 binary: Some("litert-lm".into()),
+                models_dir: None,
             }
         );
     }
@@ -113,9 +138,21 @@ mod tests {
             backend: Some("gpu".into()),
             max_tokens: Some(128),
             binary: Some("litert-lm".into()),
+            models_dir: Some("/models".into()),
         };
         save(&file, &cfg).unwrap();
         assert_eq!(load(&file).unwrap(), cfg);
+    }
+
+    #[test]
+    fn the_chosen_model_folder_yields_to_the_variable() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(models_dir(dir.path(), false), None);
+        std::fs::write(path(dir.path()), "models_dir = \"/m\"\n").unwrap();
+        assert_eq!(models_dir(dir.path(), false), Some("/m".into()));
+        assert_eq!(models_dir(dir.path(), true), None);
+        std::fs::write(path(dir.path()), "models_dir = \"\"\n").unwrap();
+        assert_eq!(models_dir(dir.path(), false), None);
     }
 
     #[test]

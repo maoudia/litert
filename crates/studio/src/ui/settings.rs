@@ -6,10 +6,21 @@ use std::path::PathBuf;
 
 use gpui::{Context, Entity, Window, div, prelude::*};
 
+use crate::ui::chat::McpView;
+use crate::ui::storage::StorageView;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{self, Kind};
 use lmkit_core::config::{self, FileConfig};
+
+/// The tab of Settings that is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Part {
+    #[default]
+    General,
+    Servers,
+    Storage,
+}
 
 pub struct SettingsView {
     state_dir: Result<PathBuf, String>,
@@ -24,6 +35,11 @@ pub struct SettingsView {
     backend: Entity<TextInput>,
     max_tokens: Entity<TextInput>,
     binary: Entity<TextInput>,
+    /// The MCP servers, managed below the form.
+    pub mcp: Option<Entity<McpView>>,
+    /// Where data lives, shown under its own tab.
+    pub storage: Option<Entity<StorageView>>,
+    pub part: Part,
 }
 
 impl SettingsView {
@@ -44,6 +60,9 @@ impl SettingsView {
             backend: mk("", cx),
             max_tokens: mk("", cx),
             binary: mk("/path/to/litert-lm", cx),
+            mcp: None,
+            storage: None,
+            part: Part::General,
         }
     }
 
@@ -140,6 +159,10 @@ impl SettingsView {
             backend: text(&self.backend, cx),
             max_tokens,
             binary: text(&self.binary, cx),
+            // Chosen under Storage, so kept as the file has it.
+            models_dir: config::load(&config::path(&dir))
+                .ok()
+                .and_then(|cfg| cfg.models_dir),
         };
         self.error = None;
         self.saved_flash = false;
@@ -180,6 +203,33 @@ impl gpui::Render for SettingsView {
             .overflow_y_scroll()
             .text_color(theme.fg)
             .child(widgets::page_title("Settings"))
+            .child(div().flex().child(widgets::segmented(&theme).children(
+                [
+                    (Part::General, "settings-general", "sliders", "General"),
+                    (Part::Servers, "settings-mcp", "plug", "MCP servers"),
+                    (Part::Storage, "settings-storage", "cube", "Storage"),
+                ]
+                .map(|(part, id, icon, label)| {
+                    widgets::segment(
+                        id,
+                        icon,
+                        label,
+                        self.part == part,
+                        &theme,
+                        cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
+                            this.part = part;
+                            if let Some(storage) = this.storage.clone() {
+                                storage.update(cx, |view, cx| view.refresh(cx));
+                            }
+                            cx.notify();
+                        }),
+                    )
+                }),
+            )))
+            .map(|this| match (self.part, self.mcp.clone(), self.storage.clone()) {
+                (Part::Servers, Some(mcp), _) => this.child(mcp),
+                (Part::Storage, _, Some(storage)) => this.child(storage),
+                _ => this
             .when(self.load_error.is_some(), |this| {
                 this.child(
                     div()
@@ -321,6 +371,7 @@ impl gpui::Render for SettingsView {
                                     .child("Empty fields are removed from config.toml.")
                             }),
                     )
+            }),
             })
     }
 }
@@ -419,6 +470,10 @@ mod ui_tests {
                 backend
             );
         }
+        // Without its views, the other tabs show the form.
+        click(cx, "settings-storage");
+        assert!(shown(cx, "on:settings-storage") && !shown(cx, "on:settings-general"));
+        click(cx, "settings-general");
         click(cx, "settings-save");
         assert!(view.read_with(cx, |v, _| v.saved_flash));
         let cfg = config::load(&file).unwrap();

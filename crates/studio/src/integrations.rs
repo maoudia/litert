@@ -36,10 +36,15 @@ pub fn all(base_url: &str, spec: &str, state_dir: &Path) -> Vec<Integration> {
         "model": spec,
         "messages": [{"role": "user", "content": "Hello"}],
     });
+    let root = base_url.trim_end_matches("/v1");
+    let zed = serde_json::json!({"language_models": {"openai_compatible": {"lmkit": {
+        "api_url": base_url,
+        "available_models": [{"name": spec, "display_name": spec, "max_tokens": 32768}],
+    }}}});
     vec![
         Integration {
             name: "OpenCode",
-            icon: "code",
+            icon: "opencode",
             note: "Copy writes a separate config (skills off); your own stays untouched.",
             command: Some(format!(
                 "OPENCODE_CONFIG={} opencode --standalone -m {}",
@@ -49,7 +54,7 @@ pub fn all(base_url: &str, spec: &str, state_dir: &Path) -> Vec<Integration> {
         },
         Integration {
             name: "Codex",
-            icon: "terminal",
+            icon: "codex",
             note: "Uses the Responses API. Flags only, no config change.",
             command: Some(format!(
                 "codex -c model_provider=lmkit -c model_providers.lmkit.name=LMKit \
@@ -59,8 +64,61 @@ pub fn all(base_url: &str, spec: &str, state_dir: &Path) -> Vec<Integration> {
             )),
         },
         Integration {
+            name: "Aider",
+            icon: "terminal",
+            note: "Pair programming in your repository. Run it in the project's folder.",
+            command: Some(format!(
+                "OPENAI_API_BASE={base_url} OPENAI_API_KEY=lmkit aider --model {}",
+                quote(&format!("openai/{spec}")),
+            )),
+        },
+        Integration {
+            name: "goose",
+            icon: "goose",
+            note: "It needs a model that can call tools.",
+            command: Some(format!(
+                "GOOSE_PROVIDER=openai OPENAI_HOST={root} OPENAI_API_KEY=lmkit GOOSE_MODEL={} \
+                 goose session",
+                quote(spec),
+            )),
+        },
+        Integration {
+            name: "Cline",
+            icon: "cline",
+            note: "In its settings, choose the provider \"OpenAI Compatible\" and enter these.",
+            command: Some(format!(
+                "Base URL: {base_url}\nAPI Key: lmkit\nModel ID: {spec}"
+            )),
+        },
+        Integration {
+            name: "Zed",
+            icon: "zed",
+            note: "Add to settings.json. Zed then asks for a key: any text will do.",
+            command: Some(format!("{zed:#}")),
+        },
+        Integration {
+            name: "Open WebUI",
+            icon: "openwebui",
+            note: "A chat page in the browser, at http://localhost:8080. Needs uv.",
+            command: Some(format!(
+                "OPENAI_API_BASE_URL={base_url} OPENAI_API_KEY=lmkit \
+                 DATA_DIR=~/.open-webui uvx --python 3.12 open-webui@latest serve"
+            )),
+        },
+        Integration {
+            name: "LangChain",
+            icon: "langchain",
+            note: "Python, with the langchain-openai package.",
+            command: Some(format!(
+                "from langchain_openai import ChatOpenAI\n\n\
+                 llm = ChatOpenAI(model={}, base_url={}, api_key=\"lmkit\")",
+                serde_json::json!(spec),
+                serde_json::json!(base_url),
+            )),
+        },
+        Integration {
             name: "OpenAI SDKs",
-            icon: "braces",
+            icon: "openai",
             note: "Any client that reads the standard variables. The key is ignored.",
             command: Some(format!(
                 "export OPENAI_BASE_URL={base_url}\nexport OPENAI_API_KEY=lmkit\nexport OPENAI_MODEL={}",
@@ -69,7 +127,7 @@ pub fn all(base_url: &str, spec: &str, state_dir: &Path) -> Vec<Integration> {
         },
         Integration {
             name: "curl",
-            icon: "link",
+            icon: "curl",
             note: "A quick check that the server answers.",
             command: Some(format!(
                 "curl {base_url}/chat/completions -H 'Content-Type: application/json' -d {}",
@@ -78,7 +136,7 @@ pub fn all(base_url: &str, spec: &str, state_dir: &Path) -> Vec<Integration> {
         },
         Integration {
             name: "Claude Code",
-            icon: "asterisk",
+            icon: "claude",
             note: "Not supported: it needs the Anthropic API, which litert-lm does not serve.",
             command: None,
         },
@@ -103,6 +161,13 @@ mod tests {
         assert!(command("OpenCode").ends_with("-m 'lmkit/m,npu'"));
         assert!(command("Codex").contains("wire_api=responses"));
         assert!(command("Claude Code").is_empty());
+        assert!(command("Aider").ends_with("--model 'openai/m,npu'"));
+        // goose adds the path itself.
+        assert!(command("goose").contains("OPENAI_HOST=http://h:1 "));
+        let zed: serde_json::Value = serde_json::from_str(&command("Zed")).unwrap();
+        let provider = &zed["language_models"]["openai_compatible"]["lmkit"];
+        assert_eq!(provider["api_url"], "http://h:1/v1");
+        assert!(command("LangChain").contains("model=\"m,npu\", base_url=\"http://h:1/v1\""));
         let config: serde_json::Value =
             serde_json::from_str(&opencode_config("http://h:1/v1", "m,npu")).unwrap();
         assert!(config["provider"]["lmkit"]["models"]["m,npu"].is_object());

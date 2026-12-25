@@ -20,3 +20,4 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
 async-channel = "2"
 unicode-segmentation = "1"
+jiff = "0.2"

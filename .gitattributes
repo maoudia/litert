@@ -1,0 +1,2 @@
+# Built into the app: the same bytes on Windows as everywhere else.
+crates/studio/skills/** text eol=lf

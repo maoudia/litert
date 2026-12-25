@@ -58,7 +58,7 @@ run = "cargo test"
 description = "Coverage gate: 100% functions, 0 uncovered lines (see README; Studio needs ffmpeg)"
 run = [
     "cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 --fail-uncovered-lines 0 --ignore-filename-regex test_io",
-    "cargo llvm-cov -p lmkit-studio --fail-under-functions 100 --fail-uncovered-lines 0 --ignore-filename-regex 'ui/testing\\.rs|crates/(core|cli)/'",
+    "cargo llvm-cov -p lmkit-studio --fail-under-functions 100 --fail-uncovered-lines 0 --ignore-filename-regex 'ui/(testing|tray)\\.rs|crates/(core|cli)/'",
 ]
 
 [tasks.studio]

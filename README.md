@@ -42,8 +42,8 @@ lmkit stop                         # terminate it
 - **Model registry management** — import from Hugging Face, list, rename,
   delete; all passed through to `litert-lm` with its raw output.
 - **Desktop app** — LMKit Studio (GPUI, native): serving statistics, chat with
-  a model picker, model library and downloads, harness integrations and logs,
-  over the same core.
+  tools, web search, MCP servers, skills and a terminal, projects, model
+  library and downloads, harness integrations and logs, over the same core.
 - **Hexagonal core** — `lmkit-core` holds the domain logic (process
   supervisor, OpenAI client, config, logs) with no CLI/GUI dependencies; the
   CLI and the studio are thin shells driving one protocol and one
@@ -133,40 +133,122 @@ keeps the command layer over `lmkit-core` and renders:
 | --- | --- |
 | ![Status page](docs/screenshots/status.png) | ![Chat](docs/screenshots/chat.png) |
 | ![Models](docs/screenshots/models.png) | ![Downloads](docs/screenshots/downloads.png) |
-| ![Server page](docs/screenshots/server.png) | |
+| ![Server page](docs/screenshots/server.png) | ![Logs](docs/screenshots/logs.png) |
 
 - **Status** — server state and Restart/Stop, token counts, time to first token
   and generation speed (per session or all time), requests by hour, memory,
-  GPU load and uptime.
+  GPU load, whether the Neural Engine is active, and uptime.
 - **Server** — listen on this computer, the local network or any address you
   type, port, which name the URLs carry (`127.0.0.1`, `localhost`, host name
-  or LAN IP), endpoint URLs with Copy, and start-on-launch.
-- **Logs** — one row per event, filtered by text and by level (TRACE, DEBUG,
-  INFO, WARN, ERROR; a level shows itself and everything more severe).
-- **Chat** — markdown replies with copyable code blocks, attachments (images,
-  audio, text files; button or drag and drop), voice input, a thinking toggle,
-  model picker, GPU/NPU/CPU switch that reloads the model, Regenerate, saved
+  or LAN IP), endpoint URLs with Copy, start-on-launch, and per-model
+  parameters (sampling, context window, thinking budget, CPU threads,
+  speculative decoding, KV cache) written to litert-lm's `config.json`. The
+  ones marked ↻ take effect after a restart. An empty field shows what the
+  model or the server does with it.
+- **Logs** — one row per event with full date and time (`≈` when the line
+  carries none and it is estimated), newest or oldest first, levels TRACE to
+  ERROR with counts, a 1 h / 24 h range, search with words, `-exclude`, status
+  codes and dates, and Copy.
+  Levels are colour coded, and **Delete logs** (two clicks) empties the
+  server log, which also resets the activity heatmap drawn from it.
+- **Chat** — markdown replies, copyable code, rendered Mermaid diagrams, HTML
+  opened in the browser, attachments (images, audio, text files; button or
+  drag and drop), voice input with a choice of audio model, a thinking level,
+  model picker, GPU/NPU/CPU switch that reloads the model, regenerate, saved
   sessions, presets and Markdown export. Each reply shows the accelerator,
-  prefill and decode speed, and time to first token. Voice needs `ffmpeg` and a
+  prefill and decode speed, and time to first token, opens a token count
+  (cached and new input, output, thinking, context used) and can be read aloud
+  with the system's voice (`say` on macOS, `spd-say` on Linux). Tool calls take
+  one line each; a click shows the arguments and result, or the pages a search
+  found, in the side panel. **Search**, **Tools** (files and shell), **MCP**
+  and **Skills** are on the chat bar; attachments and presets are behind **+**.
+  The context meter (used / maximum) sits at the top, and marks beside the
+  transcript preview each question and jump to it. A reply can be branched into
+  a new chat. Voice needs `ffmpeg` and a
   model that takes audio (Gemma 4 does). The server counts thinking tokens but
   does not send the thoughts. The first run on NPU is slower while the model
   is prepared, and the app says so while you wait.
+- **Side panel** — how full the context window is and what fills it (the total
+  is the server's count, the split an estimate), a live monitor, the model's
+  parameters and the terminal.
+- **Tools** — web search (DuckDuckGo, or your own SearXNG), files and shell
+  commands, skills (`SKILL.md` folders under `.lmkit`, `.claude`, `.agents`,
+  `.codex` or opencode, in your home or the project), and MCP servers. **Settings → MCP servers** adds a
+  well-known one in a click, takes your own URL or command, and copies those of
+  Claude, opencode, Copilot, VS Code or Cursor only when you press Import. They
+  are kept in `~/.lmkit/mcp.json` and start off.
+- **Terminal** — your shell, or `ssh` to a host, on a real pseudo-terminal:
+  type into it, answer password prompts, run `vim` or `top`, select and copy,
+  paste, scroll back. Several stay open side by side, typed hosts are
+  remembered (`user@host` or `user@host:port`), those of `~/.ssh/config` are
+  listed, and a dropped connection reconnects in one click. The app never sees
+  or stores a password: `ssh` itself asks for it.
+  - **Track commands** — once pressed, the shell reports each command, its
+    output, its exit status and the folder (zsh, or bash 4.4 and newer, local
+    or remote). It lasts as long as the shell and writes nothing to the host.
+    Your own shell here does it from the start.
+  - **Files** — browse the machine the terminal was opened on, read a file into
+    the message, download, or upload without overwriting. On a host this uses
+    the connection you already opened, so nothing is asked twice (not on
+    Windows, whose `ssh` cannot share one).
+  - **The model** knows which host and folder it is on and can propose a
+    command; once allowed it is typed into the same terminal, where you watch
+    it and can stop it with Ctrl-C. It is never typed into a password prompt.
+- **Projects** — a folder the chat works in: its `AGENTS.md` or `CLAUDE.md`
+  goes with the request, its chats are listed together, and projects known to
+  Claude Code, opencode and Codex can be picked.
+
+### What the model may run
+
+A model can be wrong, or be told what to do by a page it read, so what it asks
+to run waits for **Allow** unless you say otherwise. Four levels: **Ask** (the
+default), **Reads** (ordinary files of the working folder and tools an MCP
+server marks read-only are read without asking; hidden files and anything
+outside the folder still ask), **Auto** (everything runs but terminal commands,
+which still ask) and **Full auto**. **Full auto is dangerous**: nothing asks,
+commands on your server included, and a page or a command's output can trick the
+model into deleting or sending data. A red line above the message box says it is
+on. Both Auto levels go back to Ask when the app restarts. Turning Search on or
+enabling a skill lets those run at any level. Three skills for work on a Linux
+server come with the app, **disk-full**, **service-down** and **read-logs**: turn
+them on in the Skills menu. One of yours with the same name replaces it.
+Each request offers **Deny**, **Allow once** and **Always allow**. The last
+lasts until the app restarts or you pick a level again, and covers the same
+command for `run_command`, the same file for `write_file`, and the whole tool
+otherwise. A reply stops after 10 rounds of tool calls.
+
+With DuckDuckGo, the search panel also gets each site's icon from DuckDuckGo's
+icon service, which tells it which results you opened the panel on. With a
+SearXNG server set, no icons are fetched.
+
 - **Models** — Load on Auto, GPU, NPU or CPU; Eject restarts the server (it
   has no unload call). Rename, delete and import.
 - **Downloads** — `litert-community` models from Hugging Face, small ones
   (≤ 1 GB) by default, filterable by NPU or GPU vendor, with download
-  progress.
-- **Integrations** — copyable setup for OpenCode, Codex, OpenAI SDKs and curl.
+  progress. Tags say whether a file runs on this computer or which device
+  it was made for, and which models do not chat; one already installed is not
+  offered again.
+- **Integrations** — copyable setup for OpenCode, Codex, Aider, goose, Cline,
+  Zed, Open WebUI, LangChain, the OpenAI SDKs and curl.
   Claude Code is not supported: `litert-lm` serves no Anthropic API.
-- **Settings** — a `config.toml` editor whose Save stays disabled until a load
+- **Settings** — MCP servers; **Storage**, which shows what models, compiled
+  caches, downloads, recordings, logs and statistics take on disk, clears the
+  ones that can be rebuilt or thrown away, and chooses the model folder
+  (`models_dir` in `config.toml`; nothing is moved); and a `config.toml` editor whose Save stays disabled until a load
   succeeds, so a broken file is never overwritten. System, Light and Dark
   themes switch from the sidebar.
+
+On macOS the app also puts a bolt in the menu bar (faint while the server is
+stopped). A click opens a panel: pick and load a model, Start, Stop or Restart
+the server, copy its address, and see memory use, token speeds and CPU and GPU
+load. **Quit** leaves the server running; **Stop & quit** takes it down too. A
+right click keeps a plain menu with the same actions.
 
 Token statistics cover chats made in the app, which records them in
 `~/.lmkit/stats.jsonl`; the server keeps none. Request counts come from
 `server.log` and cover every client. Memory, CPU, GPU and power readings are macOS only; power is the whole computer.
 
-Keyboard shortcuts: `Cmd/Ctrl+1…5` switch to Status, Chat, Models, Settings
+The window opens filling the screen; on macOS a double click on its title bar\nfills it again.\n\nKeyboard shortcuts: `Cmd/Ctrl+1…5` switch to Status, Chat, Models, Settings
 and Logs, `Left`/`Right` and `Home`/`End` move across tabs (or the caret inside
 a text field), `Cmd/Ctrl+N` starts a new chat, `Cmd/Ctrl+K` focuses the chat
 input, `Enter` sends, `Shift+Enter` inserts a newline, and `Esc` cancels the
@@ -301,12 +383,13 @@ process-management failures, is exercised:
 cargo llvm-cov -p lmkit-core -p lmkit-cli --fail-under-functions 100 \
   --fail-uncovered-lines 0 --ignore-filename-regex test_io --show-missing-lines
 cargo llvm-cov -p lmkit-studio --fail-under-functions 100 --fail-uncovered-lines 0 \
-  --ignore-filename-regex 'ui/testing\.rs|crates/(core|cli)/' --show-missing-lines
+  --ignore-filename-regex 'ui/(testing|tray)\.rs|crates/(core|cli)/' --show-missing-lines
 ```
 
 `crates/core/src/test_io.rs` (failing IO doubles) and
 `crates/studio/src/ui/testing.rs` (the UI test harness) are excluded as test
-scaffolding. The Studio gate runs on macOS. Its views are tested headlessly
+scaffolding, and `ui/tray.rs` because it only wires the native menu bar item,
+which a headless test cannot create. The Studio gate runs on macOS. Its views are tested headlessly
 (clicks, keys and file drops against a fake `litert-lm` and a local stand-in
 server), and `tests/launch.rs` opens the real window once. It needs
 `ffmpeg`; no test records from the microphone.

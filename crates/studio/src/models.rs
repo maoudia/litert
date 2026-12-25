@@ -55,6 +55,11 @@ impl ModelCmds {
         self.run(&["list"])
     }
 
+    /// What a model can do, as `litert-lm describe` prints it.
+    pub fn describe(&self, id: &str) -> Result<String, String> {
+        self.run(&["describe", id])
+    }
+
     /// Import a model into the registry; the args mirror the CLI's
     /// `model import` construction exactly (source, id if given, then the
     /// `--from-huggingface-repo` / `--huggingface-token` pairs if given).

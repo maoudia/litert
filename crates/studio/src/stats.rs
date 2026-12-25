@@ -40,7 +40,7 @@ impl Record {
     pub fn prefill_tps(&self) -> Option<f64> {
         let tokens = self.prompt_tokens.saturating_sub(self.cached_tokens);
         (self.reasoning_tokens == 0 && self.first_token_ms > 0 && tokens > 0)
-            .then(|| tokens as f64 * 1000. / self.first_token_ms as f64)
+            .then_some(tokens as f64 * 1000. / self.first_token_ms as f64)
     }
 
     pub fn decode_tps(&self) -> Option<f64> {
@@ -53,13 +53,19 @@ impl Record {
                 self.total_ms.saturating_sub(self.first_token_ms),
             )
         };
-        (ms > 0 && tokens > 0).then(|| tokens as f64 * 1000. / ms as f64)
+        (ms > 0 && tokens > 0).then_some(tokens as f64 * 1000. / ms as f64)
     }
 
     /// `NPU · prefill 41 tok/s · decode 62 tok/s · first token 0.7 s`.
     ///
     /// shortcut: the first token after a load includes the load time, which
     /// the server does not report, so that reply reads a low prefill.
+    /// When the reply was made, as a wall-clock time in `zone`.
+    pub fn clock(&self, zone: jiff::tz::TimeZone) -> Option<String> {
+        let at = jiff::Timestamp::from_second(i64::try_from(self.at).ok()?).ok()?;
+        (self.at > 0).then(|| at.to_zoned(zone).strftime("%H:%M").to_string())
+    }
+
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if let Some(backend) = crate::engine::split_spec(&self.model).1 {
@@ -129,7 +135,7 @@ pub fn summarize<'a>(records: impl IntoIterator<Item = &'a Record>) -> Summary {
     }
     s.first_token_ms = waited_ms.checked_div(s.requests);
     s.generation_tps = (generation_ms > 0 && generated > 0)
-        .then(|| generated as f64 * 1000. / generation_ms as f64);
+        .then_some(generated as f64 * 1000. / generation_ms as f64);
     s
 }
 
@@ -206,6 +212,17 @@ pub fn activity(log: &str, keep_days: usize) -> Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_shows_its_time_when_it_has_one() {
+        let at = |at| Record {
+            at,
+            ..Record::default()
+        };
+        assert_eq!(at(3660).clock(jiff::tz::TimeZone::UTC).unwrap(), "01:01");
+        assert_eq!(at(0).clock(jiff::tz::TimeZone::UTC), None);
+        assert_eq!(at(u64::MAX).clock(jiff::tz::TimeZone::UTC), None);
+    }
 
     #[test]
     fn speeds_need_both_tokens_and_time() {

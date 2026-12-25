@@ -11,6 +11,9 @@ pub struct Session {
     pub id: String,
     pub title: String,
     pub msgs: Vec<ChatMsg>,
+    /// The folder of the project the chat belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<PathBuf>,
 }
 
 impl Session {
@@ -27,6 +30,7 @@ impl Session {
             id: id.into(),
             title,
             msgs,
+            project: None,
         }
     }
 }
@@ -104,6 +108,7 @@ mod tests {
             id: "a".into(),
             title: "t".into(),
             msgs: Vec::new(),
+            project: None,
         };
         let err = save(file.path(), &session).unwrap_err();
         assert!(err.starts_with("cannot create "), "{err}");
@@ -122,6 +127,8 @@ mod tests {
             content: content.into(),
             attachments: Vec::new(),
             usage: None,
+            preset: None,
+            calls: Vec::new(),
         }
     }
 

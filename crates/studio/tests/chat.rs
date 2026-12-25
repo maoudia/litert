@@ -41,6 +41,7 @@ fn turn_of(event: &ChatEvent) -> u32 {
     match event {
         ChatEvent::Token { turn, .. }
         | ChatEvent::Usage { turn, .. }
+        | ChatEvent::Calls { turn, .. }
         | ChatEvent::Done { turn }
         | ChatEvent::Error { turn, .. } => *turn,
     }
@@ -91,6 +92,8 @@ fn target(server: &SseServer) -> ResolvedTurn {
     ResolvedTurn {
         stats: None,
         thinking: None,
+        sampling: Default::default(),
+        tools: Vec::new(),
         host,
         port,
         model: "m".into(),
@@ -292,6 +295,8 @@ fn chat_request_round_trips_the_wire_shape() {
         req.history[0],
         HistoryMsg {
             parts: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
             role: Role::User,
             content: "q1".into()
         }
@@ -300,6 +305,8 @@ fn chat_request_round_trips_the_wire_shape() {
         req.history[1],
         HistoryMsg {
             parts: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
             role: Role::Assistant,
             content: "a1".into()
         }

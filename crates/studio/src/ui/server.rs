@@ -8,7 +8,7 @@ use gpui::{
 use crate::address;
 use crate::stats::{self, Activity, Record};
 use crate::ui::logs::LogView;
-use crate::ui::system::{self, Readings, gigabytes};
+use crate::ui::system::{self, Readings, gigabytes, npu_state};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{self, Kind};
@@ -45,6 +45,8 @@ pub struct ServerView {
     port: Entity<TextInput>,
     port_filled: bool,
     notice: Option<String>,
+    /// The model parameters card of the Server page.
+    pub params: Option<Entity<crate::ui::params::ParamsView>>,
 }
 
 impl ServerView {
@@ -79,6 +81,7 @@ impl ServerView {
             port,
             port_filled: false,
             notice: None,
+            params: None,
         }
     }
 
@@ -104,7 +107,7 @@ impl ServerView {
         match result {
             Ok(poll) => {
                 // A stopped server holds no model.
-                if !poll.status.running
+                if !poll.answering
                     && let Ok(cmds) = &self.cmds
                 {
                     crate::ui::set_active_model(None, &cmds.state_dir, cx);
@@ -317,6 +320,8 @@ impl ServerView {
 
 struct Poll {
     status: ServerStatus,
+    /// Ours runs, or one started outside the app holds the port.
+    answering: bool,
     system: Readings,
     records: Vec<Record>,
     activity: Activity,
@@ -327,6 +332,7 @@ fn poll(cmds: &ServerCmds) -> Result<Poll, String> {
     let log = std::fs::read_to_string(lmkit_core::supervisor::log_file(&cmds.state_dir))
         .unwrap_or_default();
     Ok(Poll {
+        answering: status.running || lmkit_core::supervisor::port_open(&status.host, status.port),
         system: system::read(status.pid),
         records: stats::load(&stats::file(&cmds.state_dir)),
         // shortcut: rereads the whole log every poll; tail it if logs grow large.
@@ -475,7 +481,7 @@ fn active_card(theme: &Theme, cx: &gpui::App) -> gpui::Div {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(id.to_string()),
+                    .child(crate::ui::model_name(id, cx)),
             )
             .child(value_text(backend.map_or("Auto", |b| b.label()), theme))
             .child(widgets::badge("Loaded", theme.ok, theme.ok_bg)),
@@ -679,21 +685,8 @@ impl ServerView {
     fn startup_card(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let autostart = self.autostart;
         widgets::card(theme).child(row("Start the server when the app opens", theme).child(
-            widgets::segmented(theme).children([(false, "stop", "Off"), (true, "play", "On")].map(
-                |(on, icon, label)| {
-                    widgets::segment(
-                        label,
-                        icon,
-                        label,
-                        autostart == on,
-                        theme,
-                        cx.listener(move |this, _: &gpui::ClickEvent, _w, cx| {
-                            if this.autostart != on {
-                                this.set_autostart(on, cx);
-                            }
-                        }),
-                    )
-                },
+            widgets::switch("autostart", autostart, theme).on_click(cx.listener(
+                move |this, _: &gpui::ClickEvent, _w, cx| this.set_autostart(!autostart, cx),
             )),
         ))
     }
@@ -725,6 +718,10 @@ impl ServerView {
                 r.gpu_percent.map_or_else(dash, |p| format!("{p}%")),
                 theme,
             )))
+            .children(r.npu_busy.map(|busy| {
+                row("Neural Engine (NPU)", theme)
+                    .child(value_text(npu_state(busy).to_string(), theme))
+            }))
             .child(
                 row("GPU memory", theme)
                     .child(value_text(r.gpu_bytes.map_or_else(dash, gigabytes), theme)),
@@ -799,7 +796,7 @@ impl ServerView {
                                 .truncate()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(model.to_string()),
+                                .child(crate::ui::model_name(model, cx)),
                         )
                         .child(value_text(
                             format!(
@@ -929,7 +926,14 @@ impl gpui::Render for ServerView {
         let theme = Theme::new(cx);
         let (title, content) = match self.page {
             Page::Status => ("Status", self.status_page(&theme, cx)),
-            Page::Server => ("Server", self.server_page(&theme, cx)),
+            Page::Server => {
+                let mut page = self.server_page(&theme, cx);
+                // First, so it is seen without scrolling.
+                if let Some(params) = &self.params {
+                    page.insert(0, params.clone().into_any_element());
+                }
+                ("Server", page)
+            }
         };
         div()
             .id(title)
@@ -1093,9 +1097,9 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        click(cx, "On");
+        click(cx, "autostart");
         assert!(dir.path().join(AUTOSTART).exists());
-        click(cx, "Off");
+        click(cx, "autostart");
         assert!(!dir.path().join(AUTOSTART).exists());
         click(cx, "Local network");
         let cfg = config::load(&config::path(dir.path())).unwrap();
@@ -1188,7 +1192,16 @@ mod ui_tests {
     fn the_chosen_options_are_the_marked_ones(cx: &mut gpui::TestAppContext) {
         let sandbox = Sandbox::new();
         let (view, cx) = open(&sandbox, cx);
+        // A server started by hand answers on the port: the choice stays.
         cx.update(|_, cx| crate::ui::set_active_model(Some("alpha".into()), &sandbox.state(), cx));
+        view.update(cx, |v, cx| v.refresh(cx));
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| crate::ui::active_model(cx)).is_some());
+        let config = sandbox.state().join("config.toml");
+        let listening = std::fs::read_to_string(&config).unwrap();
+        // A port nothing listens on: a freed one could be taken again by a
+        // test running alongside.
+        std::fs::write(&config, "port = 1\n").unwrap();
         view.update(cx, |v, cx| v.refresh(cx));
         cx.run_until_parked();
         assert_eq!(
@@ -1196,16 +1209,18 @@ mod ui_tests {
             None,
             "nothing runs"
         );
+        std::fs::write(&config, listening).unwrap();
+        view.update(cx, |v, cx| v.refresh(cx));
+        cx.run_until_parked();
 
         show(&view, Page::Server, cx);
         for (on, off) in [
             ("on:This computer", "on:Local network"),
             ("on:url-127.0.0.1", "on:url-localhost"),
-            ("on:Off", "on:On"),
         ] {
             assert!(shown(cx, on) && !shown(cx, off), "{on}");
         }
-        assert!(!shown(cx, "lan-warning"));
+        assert!(!shown(cx, "lan-warning") && !shown(cx, "on:autostart"));
         view.update(cx, |v, cx| {
             v.status.as_mut().unwrap().host = "0.0.0.0".into();
             cx.notify();
@@ -1322,8 +1337,8 @@ mod ui_tests {
 
         // Turning it off and on again is saved; a failure is reported.
         show(&view, Page::Server, cx);
-        click(cx, "On");
-        click(cx, "Off");
+        assert!(shown(cx, "on:autostart"));
+        click(cx, "autostart");
         assert!(!sandbox.state().join(AUTOSTART).exists());
         view.update(cx, |v, cx| v.set_autostart(false, cx));
         assert!(view.read_with(cx, |v, _| v.error.as_ref().unwrap().contains("startup")));
@@ -1452,6 +1467,7 @@ mod ui_tests {
                     ram_total: Some(100),
                     gpu_percent: used,
                     gpu_bytes: used,
+                    npu_busy: used.map(|u| u > 50),
                     cpu_percent: used,
                     milliwatts: used,
                 };

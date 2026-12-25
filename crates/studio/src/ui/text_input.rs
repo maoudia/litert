@@ -19,6 +19,9 @@ actions!(
     text_input,
     [
         Send,
+        Complete,
+        Older,
+        Newer,
         InsertNewline,
         Backspace,
         Delete,
@@ -39,6 +42,8 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
+    /// Grey text after the content, offered as its end.
+    ghost: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -49,6 +54,9 @@ pub struct TextInput {
     is_selecting: bool,
     multiline: bool,
     masked: bool,
+    /// Tab, Up and Down are reported to the owner. Off elsewhere, where the
+    /// owners take every event for Enter.
+    pub suggests: bool,
     /// No frame of its own: the container draws it.
     pub bare: bool,
 }
@@ -57,6 +65,10 @@ pub struct TextInput {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextInputEvent {
     Submit,
+    /// Tab, or Right at the end with something offered.
+    Complete,
+    Older,
+    Newer,
 }
 
 impl gpui::EventEmitter<TextInputEvent> for TextInput {}
@@ -77,6 +89,8 @@ impl TextInput {
             focus_handle: cx.focus_handle(),
             content: "".into(),
             placeholder: placeholder.to_string().into(),
+            ghost: SharedString::default(),
+            suggests: false,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -102,6 +116,48 @@ impl TextInput {
     /// Current text content.
     pub fn content(&self) -> &str {
         &self.content
+    }
+
+    /// Change what an empty input says.
+    pub fn set_placeholder(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.placeholder.as_ref() != text {
+            self.placeholder = text.to_string().into();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn placeholder(&self) -> &str {
+        &self.placeholder
+    }
+
+    pub fn ghost(&self) -> &str {
+        &self.ghost
+    }
+
+    pub fn set_ghost(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.ghost.as_ref() != text {
+            self.ghost = text.to_string().into();
+            cx.notify();
+        }
+    }
+
+    fn complete(&mut self, _: &Complete, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggests {
+            cx.emit(TextInputEvent::Complete);
+        }
+    }
+
+    fn older(&mut self, _: &Older, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggests {
+            cx.emit(TextInputEvent::Older);
+        }
+    }
+
+    fn newer(&mut self, _: &Newer, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggests {
+            cx.emit(TextInputEvent::Newer);
+        }
     }
 
     /// Replace the content (cursor moves to the end).
@@ -134,6 +190,9 @@ impl TextInput {
     }
 
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.ghost.is_empty() && self.cursor_offset() == self.content.len() {
+            return cx.emit(TextInputEvent::Complete);
+        }
         if self.selected_range.is_empty() {
             self.move_to(self.next_boundary(self.selected_range.end), window, cx);
         } else {
@@ -670,6 +729,7 @@ struct PrepaintState {
     content: SharedString,
     cursor: Option<PaintQuad>,
     selection: Vec<PaintQuad>,
+    ghost: SharedString,
 }
 
 const BULLET: &str = "•";
@@ -734,10 +794,16 @@ impl Element for TextElement {
             cursor = mask_offset(&content, cursor);
         }
         let style = window.text_style();
+        let ghost = input.ghost.clone();
 
         let (display_text, text_color) = if content.is_empty() {
             (
-                input.placeholder.clone(),
+                // The offered text takes the placeholder's place.
+                if ghost.is_empty() {
+                    input.placeholder.clone()
+                } else {
+                    SharedString::default()
+                },
                 super::theme::Theme::new(cx).muted.opacity(0.6),
             )
         } else if masked {
@@ -791,6 +857,7 @@ impl Element for TextElement {
             content: layout_text,
             cursor,
             selection,
+            ghost,
         }
     }
 
@@ -825,6 +892,35 @@ impl Element for TextElement {
                 cx,
             )
             .unwrap();
+        }
+
+        // Painted apart, so the pointer can never land in it.
+        if !prepaint.ghost.is_empty() {
+            let end = prepaint.lines.last().map_or_else(Default::default, |line| {
+                line.position_for_index(line.len(), line_height)
+                    .unwrap_or_default()
+            });
+            let style = window.text_style();
+            let run = TextRun {
+                len: prepaint.ghost.len(),
+                font: style.font(),
+                color: super::theme::Theme::new(cx).muted.opacity(0.6),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let size = style.font_size.to_pixels(window.rem_size());
+            let ghost = window
+                .text_system()
+                .shape_line(prepaint.ghost.clone(), size, &[run], None);
+            let _ = ghost.paint(
+                bounds.origin + end,
+                line_height,
+                gpui::TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
         }
 
         if focus_handle.is_focused(window)
@@ -868,6 +964,9 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::submit))
+            .on_action(cx.listener(Self::complete))
+            .on_action(cx.listener(Self::older))
+            .on_action(cx.listener(Self::newer))
             .on_action(cx.listener(Self::insert_newline))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

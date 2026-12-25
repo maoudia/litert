@@ -1,19 +1,26 @@
 //! GPUI application shell: window, tab bar, theme and single-instance lock.
 
+mod brands;
 pub mod chat;
 pub mod discover;
 pub mod emitter;
 pub mod integrate;
 pub mod logs;
+pub mod menubar;
 pub mod models;
+pub mod params;
+pub mod popover;
 pub mod server;
 pub mod settings;
+pub mod storage;
 pub mod system;
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) mod testing;
 pub mod text_input;
 pub mod theme;
+#[cfg(target_os = "macos")]
+mod tray;
 pub mod widgets;
 
 use std::fs::{File, OpenOptions};
@@ -65,6 +72,23 @@ pub struct ActiveModel(pub Option<String>);
 
 impl Global for ActiveModel {}
 
+/// Where the installed models came from, for their full names.
+#[derive(Default)]
+pub struct Sources(pub crate::sources::Map);
+
+impl Global for Sources {}
+
+pub fn sources(cx: &App) -> crate::sources::Map {
+    cx.try_global::<Sources>()
+        .map(|s| s.0.clone())
+        .unwrap_or_default()
+}
+
+/// `org/id` of an installed model.
+pub fn model_name(id: &str, cx: &App) -> String {
+    crate::sources::name(&sources(cx), id)
+}
+
 pub fn active_model(cx: &App) -> Option<String> {
     cx.try_global::<ActiveModel>().and_then(|a| a.0.clone())
 }
@@ -81,8 +105,19 @@ pub fn set_active_model(spec: Option<String>, state_dir: &Path, cx: &mut App) {
 actions!(
     studio,
     [
-        Tab1, Tab2, Tab3, Tab4, PrevTab, NextTab, FirstTab, LastTab, NewChat, FocusInput,
-        CancelChat, Tab5,
+        Tab1,
+        Tab2,
+        Tab3,
+        Tab4,
+        PrevTab,
+        NextTab,
+        FirstTab,
+        LastTab,
+        NewChat,
+        FocusInput,
+        CancelChat,
+        Tab5,
+        ManageServers,
     ]
 );
 
@@ -173,20 +208,47 @@ impl Shell {
     pub fn new(env: Env, cx: &mut Context<Self>) -> Self {
         let models = cx.new(|cx| ModelsView::from_cmds(env.model_cmds(), cx));
         let chat = cx.new(|cx| ChatView::with_cmds(env.chat_cmds(), cx));
-        chat.update(cx, |chat, cx| chat.attach_library(models.clone(), cx));
+        chat.update(cx, |chat, cx| {
+            chat.cli_base = env.cli_base.clone();
+            chat.set_home(env.home.clone(), cx);
+            chat.attach_library(models.clone(), cx);
+        });
+        let params = cx.new(|cx| params::ParamsView::new(env.cli_base.clone(), models.clone(), cx));
+        let server = cx.new(|cx| ServerView::build(env.server_cmds(), cx));
+        chat.update(cx, |chat, _| chat.params = Some(params.clone()));
+        server.update(cx, |view, _| view.params = Some(params));
+        let discover = cx.new(|cx| DiscoverView::new(env.clone(), cx));
+        discover.update(cx, |view, cx| view.attach_library(models.clone(), cx));
         cx.observe(&models, |_, _, cx| cx.notify()).detach();
+        let settings = cx.new(|cx| SettingsView::from_state_dir(env.state_dir.clone(), cx));
+        let mcp = cx.new(|cx| crate::ui::chat::McpView::new(chat.clone(), cx));
+        let disk =
+            cx.new(|_| storage::StorageView::new(env.state_dir.clone().ok(), env.cli_base.clone()));
+        settings.update(cx, |view, _| {
+            view.mcp = Some(mcp);
+            view.storage = Some(disk);
+        });
+        // Asked for from the menu bar before this window existed.
+        let tab = cx.try_global::<Wanted>().map_or(Tab::Server, |w| w.0);
+        if cx.has_global::<Wanted>() {
+            cx.remove_global::<Wanted>();
+        }
         Self {
-            tab: Tab::Server,
-            server: cx.new(|cx| ServerView::build(env.server_cmds(), cx)),
+            tab,
+            server,
             chat,
             models,
-            discover: cx.new(|cx| DiscoverView::new(env.clone(), cx)),
+            discover,
             integrate: cx.new(|_| IntegrateView::new(env.server_cmds())),
-            settings: cx.new(|cx| SettingsView::from_state_dir(env.state_dir.clone(), cx)),
+            settings,
             env,
             focus: cx.focus_handle(),
             polling: false,
         }
+    }
+
+    pub fn tab(&self) -> Tab {
+        self.tab
     }
 
     pub fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -205,11 +267,15 @@ impl Shell {
                 server.refresh(cx);
             });
         }
+        if tab == Tab::Settings {
+            // Servers added elsewhere since.
+            self.chat.update(cx, |chat, cx| chat.look_around(cx));
+        }
         // Network: only once a window polls, never in headless tests.
         if tab == Tab::Downloads && self.polling {
             self.discover.update(cx, |view, cx| view.scan(cx));
         }
-        if tab == Tab::Models {
+        if matches!(tab, Tab::Models | Tab::Downloads) {
             self.models.update(cx, |models, cx| models.refresh(cx));
         }
         cx.notify();
@@ -225,8 +291,12 @@ impl Shell {
         self.server.update(cx, |server, cx| {
             server.refresh(cx);
             server.start_polling(cx);
-            server.start_if_wanted(cx);
+            // Opening the window again must not start a server stopped since.
+            if !cx.has_global::<Opened>() {
+                server.start_if_wanted(cx);
+            }
         });
+        cx.set_global(Opened);
         self.chat.update(cx, |chat, cx| {
             chat.start_consumer(cx);
         });
@@ -403,6 +473,7 @@ impl gpui::Render for Shell {
             .id("shell")
             .key_context("studio")
             .track_focus(&self.focus)
+            .relative()
             .flex()
             .size_full()
             .bg(theme.bg)
@@ -416,8 +487,13 @@ impl gpui::Render for Shell {
             .on_action(cx.listener(|this, _: &NextTab, _w, cx| this.step_tab(1, cx)))
             .on_action(cx.listener(|this, _: &FirstTab, _w, cx| this.set_tab(Tab::Server, cx)))
             .on_action(cx.listener(|this, _: &LastTab, _w, cx| this.set_tab(Tab::Settings, cx)))
+            .on_action(cx.listener(|this, _: &ManageServers, _w, cx| {
+                this.settings
+                    .update(cx, |view, _| view.part = settings::Part::Servers);
+                this.set_tab(Tab::Settings, cx)
+            }))
             .on_action(cx.listener(|this, _: &CancelChat, _w, cx| {
-                this.chat.update(cx, |chat, cx| chat.cancel(cx));
+                this.chat.update(cx, |chat, cx| chat.escape(cx));
             }))
             .on_action(cx.listener(|this, _: &FocusInput, window, cx| {
                 this.set_tab(Tab::Chat, cx);
@@ -440,6 +516,23 @@ impl gpui::Render for Shell {
                         Tab::Downloads => self.discover.clone().into_any_element(),
                         Tab::Integrations => self.integrate.clone().into_any_element(),
                         Tab::Settings => self.settings.clone().into_any_element(),
+                    }),
+            )
+            // The title bar is drawn by the app, so it has to answer the
+            // double click that fills the screen.
+            .child(
+                div()
+                    .id("title-bar")
+                    .debug_selector(|| "title-bar".to_string())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(30.))
+                    .on_click(|event: &gpui::ClickEvent, window, _| {
+                        if event.click_count() == 2 {
+                            window.titlebar_double_click();
+                        }
                     }),
             )
     }
@@ -472,11 +565,23 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         secondary!("n", NewChat, None),
         secondary!("k", FocusInput, None),
         KeyBinding::new("escape", CancelChat, None),
+        // A terminal with the keyboard gets these keys itself.
+        KeyBinding::new("escape", gpui::NoAction, Some("Terminal")),
+        KeyBinding::new("left", gpui::NoAction, Some("Terminal")),
+        KeyBinding::new("right", gpui::NoAction, Some("Terminal")),
+        KeyBinding::new("home", gpui::NoAction, Some("Terminal")),
+        KeyBinding::new("end", gpui::NoAction, Some("Terminal")),
         KeyBinding::new("left", PrevTab, None),
         KeyBinding::new("right", NextTab, None),
         KeyBinding::new("home", FirstTab, None),
         KeyBinding::new("end", LastTab, None),
         KeyBinding::new("enter", text_input::Send, Some("TextInput")),
+        KeyBinding::new("tab", text_input::Complete, Some("TextInput")),
+        KeyBinding::new("up", text_input::Older, Some("TextInput")),
+        KeyBinding::new("down", text_input::Newer, Some("TextInput")),
+        // Ctrl-I is Tab to a shell, so it takes Shift as well off macOS.
+        KeyBinding::new(chat::BAR_KEY, chat::ToggleBar, None),
+        KeyBinding::new("escape", chat::LeaveBar, Some("CommandBar")),
         KeyBinding::new("shift-enter", text_input::InsertNewline, Some("TextInput")),
         KeyBinding::new("backspace", text_input::Backspace, Some("TextInput")),
         KeyBinding::new("delete", text_input::Delete, Some("TextInput")),
@@ -494,7 +599,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 }
 
 fn window_options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(1100.), px(760.)), cx);
+    // All the room the screen gives, without covering the menu bar or dock.
+    let bounds = cx
+        .primary_display()
+        .map(|display| display.visible_bounds())
+        .unwrap_or(Bounds::centered(None, size(px(1100.), px(760.)), cx));
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -511,6 +620,49 @@ fn window_options(cx: &App) -> WindowOptions {
 /// `quit_after` when one is given.
 pub fn launch(env: Env, quit_after: Option<Duration>, cx: &mut App) {
     cx.bind_keys(key_bindings());
+    open_studio(env, cx);
+    let Some(after) = quit_after else { return };
+    let timer = cx.background_executor().timer(after);
+    cx.spawn(async move |cx| {
+        timer.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// Bring the window forward, or open one if it was closed.
+pub fn show_window(env: &Env, cx: &mut App) {
+    cx.activate(true);
+    // Not the menu bar panel, which is a window too.
+    match cx.windows().iter().find_map(|w| w.downcast::<Shell>()) {
+        Some(window) => {
+            let _ = window.update(cx, |_, window, _| window.activate_window());
+        }
+        None => open_studio(env.clone(), cx),
+    }
+}
+
+/// Bring the window forward on `tab`, opening it if it was closed.
+pub fn show_at(env: &Env, tab: Tab, cx: &mut App) {
+    cx.set_global(Wanted(tab));
+    show_window(env, cx);
+    let shell = cx.windows().into_iter().find_map(|w| w.downcast::<Shell>());
+    if let Some(shell) = shell {
+        let _ = shell.update(cx, |shell, _, cx| shell.set_tab(tab, cx));
+    }
+}
+
+/// The page asked for before there was a window to show it.
+struct Wanted(Tab);
+
+impl Global for Wanted {}
+
+/// What a click on the Dock icon does.
+fn reopener(env: Env) -> impl FnMut(&mut App) {
+    move |cx| show_window(&env, cx)
+}
+
+fn open_studio(env: Env, cx: &mut App) {
     let options = window_options(cx);
     let opening = cx.open_window(options, |window, cx| {
         window
@@ -521,14 +673,12 @@ pub fn launch(env: Env, quit_after: Option<Duration>, cx: &mut App) {
     cx.spawn(async move |cx| started(opening.await.map_err(Into::into), cx))
         .detach();
     cx.activate(true);
-    let Some(after) = quit_after else { return };
-    let timer = cx.background_executor().timer(after);
-    cx.spawn(async move |cx| {
-        timer.await;
-        cx.update(|cx| cx.quit());
-    })
-    .detach();
 }
+
+/// Set once the app has had its first window.
+struct Opened;
+
+impl Global for Opened {}
 
 /// Start polling in the new window, or say why there is none.
 fn started(
@@ -566,9 +716,15 @@ pub fn run() {
         .ok()
         .and_then(|ms| ms.parse().ok())
         .map(Duration::from_millis);
-    gpui_platform::application()
-        .with_assets(widgets::Assets)
-        .run(move |cx: &mut App| launch(env, quit_after, cx));
+    let app = gpui_platform::application().with_assets(widgets::Assets);
+    // macOS keeps the app running without a window; the Dock brings one back.
+    let reopened = env.clone();
+    app.on_reopen(reopener(reopened));
+    app.run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        tray::install(env.clone(), cx);
+        launch(env, quit_after, cx)
+    });
 }
 
 #[cfg(test)]
@@ -663,6 +819,23 @@ mod ui_tests {
         settle(cx, |_| listed() > 0);
     }
 
+    #[gpui::test]
+    fn settings_finds_the_servers_added_elsewhere_since(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (shell, cx) = open(&sandbox, cx);
+        cx.run_until_parked();
+        std::fs::create_dir_all(sandbox.env.home.join(".cursor")).unwrap();
+        std::fs::write(
+            sandbox.env.home.join(".cursor/mcp.json"),
+            r#"{"mcpServers":{"other":{"command":"x"}}}"#,
+        )
+        .unwrap();
+        shell.update(cx, |s, cx| s.set_tab(Tab::Settings, cx));
+        settle(cx, |cx| {
+            shell.read_with(cx, |s, cx| s.chat.read(cx).has_importable())
+        });
+    }
+
     use crate::ui::testing::*;
     use crate::ui::theme::Mode;
 
@@ -679,6 +852,31 @@ mod ui_tests {
         });
         roomy(cx);
         (shell, cx)
+    }
+
+    #[gpui::test]
+    fn the_chat_bar_leads_to_the_server_settings(cx: &mut gpui::TestAppContext) {
+        let sandbox = Sandbox::new();
+        std::fs::create_dir_all(sandbox.env.home.join(".cursor")).unwrap();
+        std::fs::write(
+            sandbox.env.home.join(".cursor/mcp.json"),
+            r#"{"mcpServers":{"other":{"command":"x"}}}"#,
+        )
+        .unwrap();
+        let (shell, cx) = open(&sandbox, cx);
+        settle(cx, |cx| {
+            shell.read_with(cx, |s, cx| s.chat.read(cx).has_importable())
+        });
+        shell.update(cx, |s, cx| s.set_tab(Tab::Chat, cx));
+        cx.run_until_parked();
+        click(cx, "chip-mcp");
+        click(cx, "mcp-manage");
+        assert!(shell.read_with(cx, |s, _| s.tab == Tab::Settings));
+        assert!(shown(cx, "catalog-time") && !shown(cx, "settings-save"));
+        click(cx, "settings-general");
+        assert!(!shown(cx, "catalog-time"));
+        click(cx, "settings-mcp");
+        assert!(shown(cx, "catalog-time"));
     }
 
     #[gpui::test]
@@ -804,6 +1002,14 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn the_dock_brings_a_window_back(cx: &mut gpui::TestAppContext) {
+        let mut reopen = reopener(Sandbox::new().env.clone());
+        cx.update(|cx| reopen(cx));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui::test]
     fn polling_without_a_state_dir_still_works(cx: &mut gpui::TestAppContext) {
         let env = Env {
             state_dir: Err("no home".into()),
@@ -815,5 +1021,21 @@ mod ui_tests {
         cx.run_until_parked();
         assert!(shell.read_with(cx, |s, cx| s.server.read(cx).error.is_some()));
         click(cx, "theme-system");
+        // One click on the title bar does nothing; two ask the system to act.
+        click(cx, "title-bar");
+        let at = cx.debug_bounds("title-bar").unwrap().center();
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            button: gpui::MouseButton::Left,
+            modifiers: gpui::Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            position: at,
+            button: gpui::MouseButton::Left,
+            modifiers: gpui::Modifiers::default(),
+            click_count: 2,
+        });
     }
 }

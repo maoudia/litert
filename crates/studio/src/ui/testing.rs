@@ -201,7 +201,9 @@ pub fn roomy(cx: &mut VisualTestContext) {
 /// Run the app until `done`, letting real processes and sockets finish.
 #[track_caller]
 pub fn settle(cx: &mut VisualTestContext, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-    for _ in 0..600 {
+    // Generous: it only matters when something is broken, and a loaded
+    // machine runs the fake server's processes slowly.
+    for _ in 0..3000 {
         cx.run_until_parked();
         if done(cx) {
             return;

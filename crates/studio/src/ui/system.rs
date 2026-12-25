@@ -14,6 +14,9 @@ pub struct Readings {
     pub gpu_percent: Option<u64>,
     /// Unified memory the GPU has in use, in bytes.
     pub gpu_bytes: Option<u64>,
+    /// The Neural Engine is powered, by this app or another. macOS says no
+    /// more than that without admin rights.
+    pub npu_busy: Option<bool>,
     /// All processes, as a share of all cores.
     pub cpu_percent: Option<u64>,
     /// Whole computer; only laptops report it without admin rights.
@@ -57,6 +60,17 @@ fn ioreg_number(ioreg: &str, key: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
+/// How [`Readings::npu_busy`] reads on screen.
+pub fn npu_state(busy: bool) -> &'static str {
+    if busy { "active" } else { "idle" }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+/// Whether the Neural Engine's driver says it is powered.
+fn npu_powered(ioreg: &str) -> Option<bool> {
+    ioreg_number(ioreg, "CurrentPowerState").map(|state| state > 0)
+}
+
 #[cfg(any(test, target_os = "macos"))]
 /// `ps` gives one percentage per process, where 100 is one core.
 fn cpu_percent(ps: &str, cores: usize) -> u64 {
@@ -74,6 +88,8 @@ fn host(r: &mut Readings) {
     let gpu = output("ioreg", &["-r", "-d", "1", "-c", "IOAccelerator"]).unwrap_or_default();
     r.gpu_percent = ioreg_number(&gpu, "Device Utilization %");
     r.gpu_bytes = ioreg_number(&gpu, "In use system memory");
+    r.npu_busy =
+        output("ioreg", &["-r", "-d", "1", "-c", "H11ANEIn", "-w0"]).and_then(|s| npu_powered(&s));
     r.cpu_percent = output("ps", &["-A", "-o", "%cpu="]).map(|s| {
         cpu_percent(
             &s,
@@ -135,6 +151,10 @@ mod tests {
             Some(11)
         );
         assert_eq!(cpu_percent(" 150.0\n  50.0\n", 4), 50);
+        assert_eq!([npu_state(true), npu_state(false)], ["active", "idle"]);
+        let power = |state| npu_powered(&format!("{{\"CurrentPowerState\"={state},\"x\"=1}}"));
+        assert_eq!([power(0), power(1)], [Some(false), Some(true)]);
+        assert_eq!(npu_powered("no such driver"), None);
         assert_eq!(gigabytes(3 << 30), "3.0 GB");
     }
 }

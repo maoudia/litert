@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Instant;
 
 use lmkit_core::domain::model::{resolve_model, with_backend};
-use lmkit_core::openai::{Extras, HistoryMsg, Usage, chat_stream_with_history};
+use lmkit_core::openai::{Extras, HistoryMsg, Reply, ToolCall, chat_stream_with_history};
 use lmkit_core::{config, supervisor};
 
 /// One event of a streamed chat turn. The serde shape is pinned
@@ -27,6 +27,11 @@ pub enum ChatEvent {
     Usage {
         turn: u32,
         record: crate::stats::Record,
+    },
+    /// The model asks to run these before it can go on.
+    Calls {
+        turn: u32,
+        calls: Vec<ToolCall>,
     },
     Done {
         turn: u32,
@@ -71,6 +76,10 @@ pub struct ResolvedTurn {
     /// Where to record the turn's usage; `None` records nothing.
     pub stats: Option<PathBuf>,
     pub thinking: Option<bool>,
+    /// Sampling settings of the model, sent with the message.
+    pub sampling: serde_json::Map<String, serde_json::Value>,
+    /// Definitions of the tools offered to the model.
+    pub tools: Vec<serde_json::Value>,
 }
 
 /// Chat commands with the environment-derived values injected, so tests
@@ -134,6 +143,8 @@ impl ChatCmds {
             max_tokens: cfg.max_tokens,
             stats: Some(crate::stats::file(&self.state_dir)),
             thinking: None,
+            sampling: Default::default(),
+            tools: Vec::new(),
         })
     }
 }
@@ -177,7 +188,7 @@ impl Write for TokenWriter {
 /// The event that closes a finished stream, if any; `turn` is stamped on by
 /// the caller. `timing` is (first token, total) in milliseconds.
 fn outcome(
-    result: std::thread::Result<Result<Option<Usage>, String>>,
+    result: std::thread::Result<Result<Reply, String>>,
     cancelled: bool,
     target: &ResolvedTurn,
     (first_token_ms, total_ms): (u64, u64),
@@ -189,7 +200,7 @@ fn outcome(
         Ok(Err(_)) if cancelled => None,
         // A real stream error: surface it; Done never follows Error.
         Ok(Err(message)) => error(message),
-        Ok(Ok(usage)) => usage.map(|usage| ChatEvent::Usage {
+        Ok(Ok(reply)) => reply.usage.map(|usage| ChatEvent::Usage {
             turn: 0,
             record: crate::stats::Record {
                 at: crate::stats::now(),
@@ -309,6 +320,8 @@ impl ChatBridge {
                     &Extras {
                         parts,
                         thinking: target.thinking,
+                        sampling: target.sampling.clone(),
+                        tools: target.tools.clone(),
                     },
                     &mut writer,
                 )
@@ -316,6 +329,13 @@ impl ChatBridge {
             let ms = |until: Instant| until.duration_since(started).as_millis() as u64;
             let end = Instant::now();
             let timing = (ms(writer.first_token.unwrap_or(end)), ms(end));
+            // The calls go first, so the counts land on the same message.
+            if let Ok(Ok(reply)) = &result
+                && !reply.calls.is_empty()
+            {
+                let calls = reply.calls.clone();
+                let _ = producer_tx.send(ChatEvent::Calls { turn, calls });
+            }
             if let Some(event) = outcome(result, cancel.load(Ordering::SeqCst), &target, timing) {
                 // Best effort: a send failure only means the consumer — and
                 // the UI behind it — is already gone.
@@ -360,6 +380,7 @@ impl ChatEvent {
         match &mut self {
             ChatEvent::Token { turn, .. }
             | ChatEvent::Usage { turn, .. }
+            | ChatEvent::Calls { turn, .. }
             | ChatEvent::Done { turn }
             | ChatEvent::Error { turn, .. } => *turn = id,
         }
@@ -380,16 +401,22 @@ mod tests {
             system: None,
             max_tokens: None,
             thinking: None,
+            sampling: Default::default(),
+            tools: Vec::new(),
             stats: None,
         };
-        let usage = Usage {
+        let usage = lmkit_core::openai::Usage {
             prompt_tokens: 3,
             completion_tokens: 4,
             cached_tokens: 1,
             reasoning_tokens: 2,
         };
         let run = |result, cancelled| outcome(result, cancelled, &target, (5, 9));
-        let event = run(Ok(Ok(Some(usage))), false);
+        let counted = Reply {
+            usage: Some(usage),
+            calls: Vec::new(),
+        };
+        let event = run(Ok(Ok(counted)), false);
         assert!(
             matches!(
                 &event,
@@ -400,7 +427,7 @@ mod tests {
             ),
             "{event:?}"
         );
-        assert_eq!(run(Ok(Ok(None)), false), None);
+        assert_eq!(run(Ok(Ok(Reply::default())), false), None);
         assert_eq!(run(Ok(Err("x".into())), true), None);
         let error = |message: &str| {
             Some(ChatEvent::Error {
