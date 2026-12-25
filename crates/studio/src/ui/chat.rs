@@ -4209,6 +4209,36 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn a_helper_asks_on_its_card_and_waits_for_the_answer(cx: &mut TestAppContext) {
+        let sandbox = Sandbox::new();
+        let (view, cx) = open(&sandbox, cx);
+        let mut reply = msg(Role::Assistant, "");
+        reply.calls = vec![crate::chat_state::Call {
+            call: lmkit_core::openai::ToolCall {
+                id: "c".into(),
+                name: crate::agent::TOOL.into(),
+                arguments: r#"{"task":"look"}"#.into(),
+            },
+            result: None,
+            running: true,
+        }];
+        set_msgs(&view, vec![msg(Role::User, "go"), reply], cx);
+        let watch = view.read_with(cx, |v, _| v.helper.clone());
+        let asked = std::thread::spawn({
+            let watch = watch.clone();
+            move || watch.ask_for_test("run_command")
+        });
+        while watch.pending().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(shown(cx, "helper-allow-1-0") && shown(cx, "helper-deny-1-0"));
+        click(cx, "helper-allow-1-0");
+        assert!(asked.join().unwrap());
+    }
+
+    #[gpui::test]
     fn the_helpers_switch_offers_the_tool_to_the_model(cx: &mut TestAppContext) {
         let sandbox = Sandbox::new();
         let (view, cx) = open(&sandbox, cx);

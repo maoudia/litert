@@ -3,9 +3,12 @@
 //! answer comes back. On an NPU the model is small and its first prefill is
 //! slow: the prompt is lean and the same model is reused, already warm.
 
-use lmkit_core::openai::{Extras, HistoryMsg, Role, chat_stream_with_history};
+use lmkit_core::openai::{Extras, HistoryMsg, Role, ToolCall, chat_stream_with_history};
 
 use crate::tools::{self, Context};
+
+/// A call waiting for the user's yes or no, and where to send it.
+type Question = (ToolCall, std::sync::mpsc::Sender<bool>);
 
 /// What a helper has done so far, and the way to stop it; shared with the
 /// card that shows it.
@@ -13,6 +16,8 @@ use crate::tools::{self, Context};
 pub struct Watch {
     steps: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// A call waiting for the user's yes or no, and where to send it.
+    asking: std::sync::Arc<std::sync::Mutex<Option<Question>>>,
 }
 
 impl Watch {
@@ -33,6 +38,44 @@ impl Watch {
     pub fn last(&self, n: usize) -> Vec<String> {
         let steps = self.steps.lock().unwrap_or_else(|e| e.into_inner());
         steps[steps.len().saturating_sub(n)..].to_vec()
+    }
+
+    /// Wait for the user to allow `call`; a stop counts as no.
+    fn ask(&self, call: &ToolCall) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.asking.lock().unwrap_or_else(|e| e.into_inner()) = Some((call.clone(), tx));
+        let said = loop {
+            match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+                Ok(yes) => break yes,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if !self.stopped() => {}
+                Err(_) => break false,
+            }
+        };
+        self.asking.lock().unwrap_or_else(|e| e.into_inner()).take();
+        said
+    }
+
+    #[cfg(test)]
+    pub fn ask_for_test(&self, name: &str) -> bool {
+        self.ask(&ToolCall {
+            id: "q".into(),
+            name: name.into(),
+            arguments: "{}".into(),
+        })
+    }
+
+    /// The call waiting for an answer.
+    pub fn pending(&self) -> Option<ToolCall> {
+        let asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
+        asking.as_ref().map(|(call, _)| call.clone())
+    }
+
+    /// The user's answer to [`Watch::pending`].
+    pub fn answer(&self, yes: bool) {
+        let asking = self.asking.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some((_, tx)) = asking {
+            let _ = tx.send(yes);
+        }
     }
 
     pub fn stop(&self) {
@@ -126,14 +169,17 @@ pub fn run(config: &Config, context: &Context, task: &str) -> Result<String, Str
         });
         for call in &reply.calls {
             let unasked = tools::runs_unasked(call, &inner.enabled, inner.plain_read(call));
-            let verb = if unasked { "ran" } else { "refused" };
-            config.watch.log(format!("{verb} {}", call.name));
-            let result = if unasked {
+            if !unasked {
+                config.watch.log(format!("asks to run {}", call.name));
+            }
+            // Same rules as the chat: what it would ask about, the helper asks.
+            let allowed = unasked || config.watch.ask(call);
+            let verb = if allowed { "ran" } else { "was refused" };
+            config.watch.log(format!("{} {verb}", call.name));
+            let result = if allowed {
                 inner.run(call).unwrap_or_else(|e| format!("Error: {e}"))
             } else {
-                "Error: this needs the user's approval, which a helper cannot ask for. \
-                 Do without it."
-                    .into()
+                "Error: the user did not allow this. Do without it.".into()
             };
             history.push(HistoryMsg {
                 tool_call_id: Some(call.id.clone()),
@@ -262,18 +308,49 @@ mod tests {
         assert!(!second.contains(TOOL), "{second}");
     }
 
+    /// Answer the helper's question as soon as it asks.
+    fn answering(watch: &Watch, yes: bool) -> std::thread::JoinHandle<()> {
+        let watch = watch.clone();
+        std::thread::spawn(move || {
+            while watch.pending().is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            watch.answer(yes);
+        })
+    }
+
     #[test]
-    fn a_call_that_needs_asking_is_refused_not_run() {
+    fn a_call_that_needs_asking_waits_for_the_user() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
-        let (port, seen) = serve(vec![ASKS_FOR_A_FILE, ANSWERS]);
-        let context = context(dir.path(), tools::Approval::Ask);
-        run(&config(port, 8192), &context, "read it").unwrap();
-        let second = seen.lock().unwrap()[1].clone();
-        assert!(
-            second.contains("approval") && !second.contains("hello"),
-            "{second}"
-        );
+        for (yes, ran) in [(true, true), (false, false)] {
+            let (port, seen) = serve(vec![ASKS_FOR_A_FILE, ANSWERS]);
+            let context = context(dir.path(), tools::Approval::Ask);
+            let config = config(port, 8192);
+            let user = answering(&config.watch, yes);
+            run(&config, &context, "read it").unwrap();
+            user.join().unwrap();
+            let second = seen.lock().unwrap()[1].clone();
+            assert_eq!(second.contains("hello"), ran, "{second}");
+            assert_eq!(second.contains("did not allow"), !ran, "{second}");
+        }
+    }
+
+    #[test]
+    fn a_stop_answers_no_to_a_waiting_question() {
+        let watch = Watch::default();
+        let waiting = watch.clone();
+        let call = ToolCall {
+            id: "c".into(),
+            name: "read_file".into(),
+            arguments: "{}".into(),
+        };
+        let asked = std::thread::spawn(move || waiting.ask(&call));
+        while watch.pending().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        watch.stop();
+        assert!(!asked.join().unwrap());
     }
 
     #[test]
@@ -297,7 +374,7 @@ mod tests {
         run(&config, &context, "read it").unwrap();
         let steps = config.watch.last(10);
         assert_eq!(steps[0], "round 1 · 2 / 8192 tokens");
-        assert_eq!(steps[1], "ran read_file");
+        assert_eq!(steps[1], "read_file ran");
         assert!(steps[2].starts_with("round 2"), "{steps:?}");
         config.watch.stop();
         assert_eq!(

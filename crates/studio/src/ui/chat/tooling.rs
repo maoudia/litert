@@ -480,6 +480,52 @@ impl ChatView {
                                 div().px_2().text_xs().text_color(theme.muted).child(step)
                             }),
                         )
+                        .children(self.helper.pending().map(|call| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .px_2()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .bg(theme.bg)
+                                        .font_family("Menlo")
+                                        .text_xs()
+                                        .child(asked(&call.name, &call.arguments)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(widgets::button(
+                                            format!("helper-deny-{at}-{i}"),
+                                            None,
+                                            "Deny",
+                                            Kind::Plain,
+                                            false,
+                                            theme,
+                                            cx.listener(|view, _: &gpui::ClickEvent, _w, cx| {
+                                                view.helper.answer(false);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(widgets::button(
+                                            format!("helper-allow-{at}-{i}"),
+                                            None,
+                                            "Allow once",
+                                            Kind::Primary,
+                                            false,
+                                            theme,
+                                            cx.listener(|view, _: &gpui::ClickEvent, _w, cx| {
+                                                view.helper.answer(true);
+                                                cx.notify();
+                                            }),
+                                        )),
+                                )
+                        }))
                         .child(div().flex().justify_end().child(widgets::button(
                             format!("helper-stop-{at}-{i}"),
                             None,
