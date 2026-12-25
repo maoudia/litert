@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.0](https://github.com/maoudia/litertlm-tools/compare/v0.5.0...v0.6.0) (2026-12-25)
+
+
+### Features
+
+* **studio:** explain a failed command and unfold long outputs ([#20](https://github.com/maoudia/litertlm-tools/issues/20)) ([0bd28e6](https://github.com/maoudia/litertlm-tools/commit/0bd28e693ba8fde147cdd56c4dc55d10393f487e))
+* **studio:** follow a helper's steps, approve its calls and stop it on its card ([#23](https://github.com/maoudia/litertlm-tools/issues/23)) ([e4b7766](https://github.com/maoudia/litertlm-tools/commit/e4b7766c6000fa001babcd88e159fa07712b029d))
+* **studio:** hand a big task to a helper with a window of its own ([#22](https://github.com/maoudia/litertlm-tools/issues/22)) ([26f1ec3](https://github.com/maoudia/litertlm-tools/commit/26f1ec3fff1757bb29deca6c76a1f8c465f27721))
+* **studio:** pick the thinking level, unfold the reasoning, read aloud with your own voice ([#21](https://github.com/maoudia/litertlm-tools/issues/21)) ([7231879](https://github.com/maoudia/litertlm-tools/commit/7231879dc829dd97a92c66385f4533c2111d9717))
+
 ## [0.5.0](https://github.com/maoudia/litertlm-tools/compare/v0.4.1...v0.5.0) (2026-12-25)
 
 
