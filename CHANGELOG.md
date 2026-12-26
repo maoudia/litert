@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/maoudia/litertlm-tools/compare/v0.7.0...v0.7.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **core:** give a failing server a second to exit before start reports success ([#36](https://github.com/maoudia/litertlm-tools/issues/36)) ([e72d9be](https://github.com/maoudia/litertlm-tools/commit/e72d9be8cfc7db6ab9f318289d06c4a236c67fb0))
+
 ## [0.7.0](https://github.com/maoudia/litertlm-tools/compare/v0.6.0...v0.7.0) (2026-12-25)
 
 

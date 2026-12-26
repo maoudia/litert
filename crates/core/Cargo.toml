@@ -1,6 +1,6 @@
 [package]
 name = "lmkit-core"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2024"
 description = "UI-agnostic core for lmkit and lmkit-studio: domain logic, config, logs, OpenAI client, process supervisor"
 license = "MIT"
