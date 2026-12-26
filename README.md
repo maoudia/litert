@@ -97,6 +97,19 @@ LiteRT-LM expects, e.g. `gemma4-e2b,npu`).
 
 ## Install the CLI
 
+With [Homebrew](https://brew.sh) (macOS on Apple Silicon, Linux x86_64):
+
+```bash
+brew trust maoudia/tap                         # once, for a third-party tap
+brew install maoudia/tap/lmkit
+brew install --cask maoudia/tap/lmkit-studio   # desktop app, macOS only
+```
+
+The app is not notarized: if macOS blocks it on first launch, allow it in
+System Settings > Privacy & Security.
+
+Or without Homebrew:
+
 ```bash
 cargo install --path crates/cli   # from a checkout
 # or download a release binary from the Releases page
@@ -330,6 +343,10 @@ behavior and real bundle builds are owner-verified: first run, walk
 [docs/SMOKE.md](docs/SMOKE.md).
 
 ## Packaging & releases
+
+After each release, the `homebrew` job in `release.yml` writes the new version to
+[maoudia/homebrew-tap](https://github.com/maoudia/homebrew-tap) with
+`scripts/homebrew.sh`.
 
 Releases are automatic: [release-please](https://github.com/googleapis/release-please)
 reads the Conventional Commits on `main` and opens a release PR; merging it
