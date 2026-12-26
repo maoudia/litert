@@ -7,9 +7,7 @@ use std::fs;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
-#[cfg(unix)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::{openai, platform};
 
@@ -19,6 +17,8 @@ pub const DEFAULT_PORT: u16 = 9379;
 pub const READY_TIMEOUT: Duration = Duration::from_secs(30);
 /// Grace period `stop` gives the server to exit after SIGTERM.
 pub const STOP_GRACE: Duration = Duration::from_secs(5);
+/// How long `start` watches a new server for an immediate exit.
+const START_GRACE: Duration = Duration::from_secs(1);
 
 /// `$LMKIT_STATE_DIR`, else `$HOME/.lmkit` (or `$USERPROFILE`).
 pub fn state_dir() -> Result<PathBuf, String> {
@@ -108,7 +108,12 @@ pub fn start(
 
     // Best-effort fail-fast: a bad binary path or an in-use port usually dies
     // within milliseconds; report it now instead of pretending success.
-    std::thread::sleep(Duration::from_millis(300));
+    // Polled, so a dead server is reported at once; the window is long enough
+    // for a busy machine to let it die.
+    let deadline = Instant::now() + START_GRACE;
+    while platform::alive(pid) && !deadline_passed(Instant::now(), deadline) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     if !platform::alive(pid) {
         return Err(format!(
             "server exited immediately; see {}",
@@ -184,7 +189,6 @@ fn wait_dead(pid: u32, grace: Duration) -> bool {
 /// `now` reaches `deadline` (inclusive). Extracted so the equality case is
 /// unit-testable — in the real loop `Instant::now() == deadline` is a
 /// nanosecond-exact coincidence no sleep-based test can force.
-#[cfg(unix)]
 fn deadline_passed(now: Instant, deadline: Instant) -> bool {
     now >= deadline
 }
