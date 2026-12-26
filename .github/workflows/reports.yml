@@ -336,8 +336,13 @@ jobs:
             || echo "::notice::no previous Allure history (first run or fetch failed)"
       - name: Generate site
         run: allure-2.46.2/bin/allure generate allure-results -o site --clean
+      # Named by attempt: a rerun keeps the first artifact, and deploy refuses
+      # two with one name.
       - uses: actions/upload-pages-artifact@v5
         with:
+          name: github-pages-${{ github.run_attempt }}
           path: site
       - id: deploy
         uses: actions/deploy-pages@v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
