@@ -270,3 +270,40 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           files: dist/*
+
+  # Publishes the formula and cask to maoudia/homebrew-tap. The deploy key in
+  # HOMEBREW_TAP_KEY can write to that repository and nothing else.
+  homebrew:
+    needs: [release]
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      # No ref: the script comes from the commit that runs this workflow, so an
+      # older tag can be published again.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: actions/checkout@v7
+        with:
+          repository: maoudia/homebrew-tap
+          ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
+          path: tap
+          persist-credentials: true # zizmor: ignore[artipacked] the push needs it
+      - name: Update the tap
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          scripts/homebrew.sh "$TAG" dist tap
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula Casks
+          git diff --cached --quiet && exit 0
+          git commit -m "lmkit ${TAG#v}"
+          git push
